@@ -1,0 +1,313 @@
+// Testes offline do AutoMix Underground.
+// Gera uma "musica" sintetica (kick, baixo, hats, vocal, pad), roda varias instancias
+// do plugin como se fossem canais do mixer + uma instancia Master, e confere os resultados.
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include <juce_events/juce_events.h>
+#include "PluginProcessor.h"
+#include <cstdio>
+#include <random>
+
+using namespace amu;
+
+static int failures = 0;
+#define CHECK(cond, ...) do { if (cond) { std::printf ("  [ok]   "); } else { std::printf ("  [FAIL] "); ++failures; } std::printf (__VA_ARGS__); std::printf ("\n"); } while (0)
+
+constexpr double FS = 48000.0;
+constexpr int BLOCK = 512;
+constexpr double BEAT = 60.0 / 128.0;
+
+struct Synth
+{
+    std::mt19937 rng { 1234 };
+    std::uniform_real_distribution<float> uni { -1.0f, 1.0f };
+    double t = 0;
+    double kickPhase = 0, bassPhase = 0, bassPhaseR = 0, vPhase = 0, resPhase = 0, rumblePhase = 0;
+    double padPh[4] {};
+    float hp = 0, hpPrev = 0;
+
+    float kick (double tt)
+    {
+        const double tb = std::fmod (tt, BEAT);
+        if (tb < 1.0 / FS) kickPhase = 0;
+        const double f = 50.0 + 100.0 * std::exp (-tb / 0.03);
+        kickPhase += 2 * kPi * f / FS;
+        return (float) (0.9 * std::exp (-tb / 0.25) * std::sin (kickPhase));
+    }
+    void bass (float& l, float& r)
+    {
+        bassPhase += 2 * kPi * 55.0 / FS; bassPhaseR += 2 * kPi * 55.4 / FS;
+        double a = 0, b = 0;
+        for (int k = 1; k <= 6; ++k) { a += std::sin (k * bassPhase) / k; b += std::sin (k * bassPhaseR) / k; }
+        l = (float) (0.25 * a); r = (float) (0.25 * b);
+    }
+    float hats (double tt)
+    {
+        const double step = BEAT / 4.0, ts = std::fmod (tt, step);
+        const float n = uni (rng);
+        hp = n - hpPrev; hpPrev = n;                     // ruido "agudo"
+        rumblePhase += 2 * kPi * 40.0 / FS;              // ronco de 40 Hz que o HPF deve tirar
+        return (float) (0.2 * std::exp (-ts / 0.03) * hp + 0.05 * std::sin (rumblePhase));
+    }
+    float vocal (double tt)
+    {
+        const double phrase = std::fmod (tt, 3.0);
+        if (phrase > 2.0) return 0.0f;
+        const double am = 0.5 + 0.5 * std::sin (2 * kPi * 4.0 * tt);
+        const double notes[4] = { 160.0, 180.0, 213.0, 240.0 };
+        const double f0 = notes[(int) (tt / 0.5) % 4];
+        vPhase += 2 * kPi * f0 / FS;
+        resPhase += 2 * kPi * 1000.0 / FS;
+        double s = 0;
+        for (int k = 1; k <= 20; ++k) { const double f = f0 * k; s += std::sin (k * vPhase) * (1.0 / k) * (f > 300 && f < 3500 ? 2.0 : 0.6); }
+        s += 0.8 * std::sin (resPhase);                  // ressonancia forte em 1 kHz
+        return (float) (0.12 * am * s);
+    }
+    void pad (float& l, float& r)
+    {
+        const double fr[4] = { 220.0, 277.2, 329.6, 2500.0 };
+        double a = 0;
+        for (int i = 0; i < 4; ++i) { padPh[i] += 2 * kPi * fr[i] / FS; a += std::sin (padPh[i]) * (i == 3 ? 0.5 : 1.0); }
+        l = (float) (0.08 * a); r = (float) (0.08 * a * 0.9);
+    }
+};
+
+struct Track
+{
+    std::unique_ptr<AutoMixProcessor> p;
+    juce::AudioBuffer<float> buf { 2, BLOCK };
+    LoudnessMeter meter;
+};
+
+static void setChoice (AutoMixProcessor& p, const char* id, int index)
+{
+    auto* prm = dynamic_cast<juce::AudioParameterChoice*> (p.apvts.getParameter (id));
+    prm->setValueNotifyingHost (prm->convertTo0to1 ((float) index));
+}
+
+static bool finiteBuf (const juce::AudioBuffer<float>& b)
+{
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i)
+            if (! std::isfinite (b.getSample (c, i))) return false;
+    return true;
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    std::printf ("AutoMix Underground - testes\n");
+
+    // ---- teste unitario: deteccao de instrumento pelo nome
+    std::printf ("\n[nomes]\n");
+    CHECK (roleFromName ("Kick 01") == Role::Kick, "\"Kick 01\" -> Kick");
+    CHECK (roleFromName ("808 Glide") == Role::Sub808, "\"808 Glide\" -> 808");
+    CHECK (roleFromName ("Voz MC") == Role::Vocal, "\"Voz MC\" -> Vocal");
+    CHECK (roleFromName ("HiHat Loop") == Role::Hats, "\"HiHat Loop\" -> Hats");
+    CHECK (roleFromName ("Chimbal") == Role::Hats, "\"Chimbal\" -> Hats");
+    CHECK (roleFromName ("Backing Vocal") == Role::BackVox, "\"Backing Vocal\" -> Backing Vox");
+    CHECK (roleFromName ("Insert 7") == Role::Auto, "\"Insert 7\" -> Auto");
+
+    // ---- teste unitario: limiter nunca passa do teto
+    std::printf ("\n[limiter]\n");
+    {
+        LookaheadLimiter lim; lim.prepare (192000.0, 2, 1.5f, 80.0f); lim.setCeiling (0.8f);
+        std::mt19937 rng (7); std::uniform_real_distribution<float> u (-3.0f, 3.0f);
+        float mx = 0; float fr[2];
+        for (int i = 0; i < 200000; ++i) { fr[0] = u (rng); fr[1] = u (rng) * 0.5f; lim.process (fr); if (i > lim.latency()) mx = std::max ({ mx, std::fabs (fr[0]), std::fabs (fr[1]) }); }
+        CHECK (mx <= 0.8001f, "pico maximo %.4f <= teto 0.8", mx);
+    }
+
+    // ---- loudness meter: seno 1 kHz a -20 dBFS (pico) mono = -23.0 LUFS (referencia BS.1770 aprox.)
+    std::printf ("\n[loudness]\n");
+    {
+        LoudnessMeter m; m.prepare (FS); m.setCollect (true);
+        const float a = dbToGain (-20.0f);
+        for (int i = 0; i < (int) FS * 5; ++i) { const float x = a * (float) std::sin (2 * kPi * 997.0 * i / FS); m.push (x, x, true); }
+        const double l = m.integratedLufs();
+        CHECK (std::fabs (l - (-20.0)) < 0.3, "seno estereo -20 dBFS = %.2f LUFS (esperado ~ -20.0)", l);
+    }
+
+    // ---- sessao completa
+    std::printf ("\n[sessao: kick, baixo, hats, vocal, pad + master Techno]\n");
+    const char* names[] = { "Kick", "Bass", "HiHat", "Vocal MC", "Pad" };
+    const int NT = 5;
+    std::vector<Track> tracks (NT);
+    for (int i = 0; i < NT; ++i)
+    {
+        tracks[(size_t) i].p = std::make_unique<AutoMixProcessor>();
+        tracks[(size_t) i].p->setTrackNameForTest (names[i]);
+        tracks[(size_t) i].p->setPlayConfigDetails (2, 2, FS, BLOCK);
+        tracks[(size_t) i].p->prepareToPlay (FS, BLOCK);
+        tracks[(size_t) i].meter.prepare (FS);
+        tracks[(size_t) i].meter.setCollect (true);
+    }
+    // instancia extra so para checar a deteccao pelo espectro (nome generico)
+    Track autoKick; autoKick.p = std::make_unique<AutoMixProcessor>();
+    autoKick.p->setTrackNameForTest ("Insert 7");
+    autoKick.p->setPlayConfigDetails (2, 2, FS, BLOCK);
+    autoKick.p->prepareToPlay (FS, BLOCK);
+
+    AutoMixProcessor master;
+    setChoice (master, "mode", 1);
+    setChoice (master, "genre", (int) Genre::Techno);
+    master.setPlayConfigDetails (2, 2, FS, BLOCK);
+    master.prepareToPlay (FS, BLOCK);
+    juce::AudioBuffer<float> mix (2, BLOCK);
+    LoudnessMeter masterMeter; masterMeter.prepare (FS); masterMeter.setCollect (true);
+
+    // medicao de true peak 4x no master
+    juce::dsp::Oversampling<float> tpOs (2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, false);
+    tpOs.initProcessing (BLOCK);
+    juce::AudioBuffer<float> tpBuf (2, BLOCK);
+
+    // energia grave do hats: entrada vs saida
+    Biquad lpIn, lpOut; lpIn.lowPass (FS, 100.0); lpOut.lowPass (FS, 100.0);
+    double hatLowIn = 0, hatLowOut = 0;
+
+    // ducking: energia do grave do baixo logo depois do kick vs no fim do tempo
+    double duckOn = 0, duckOff = 0; long nOn = 0, nOff = 0;
+    double rawOn = 0, rawOff = 0;
+    Biquad bassLp, bassLpRaw; bassLp.lowPass (FS, 120.0); bassLpRaw.lowPass (FS, 120.0);
+
+    Synth syn;
+    juce::MidiBuffer midi;
+    bool finite = true;
+    double maxTp = 0;
+    const double learnEnd = 12.0, calibEnd = 72.0, totalEnd = 90.0;
+    bool learnStopped = false;
+    master.toggleGlobalLearn();     // liga o aprendizado em todas as instancias
+    CHECK (SharedBus::get().learning.load() == 1, "aprendizado global ligado (%d instancias)", master.instanceCount());
+
+    juce::MemoryBlock savedState;
+
+    for (long blk = 0;; ++blk)
+    {
+        const double t0 = blk * (double) BLOCK / FS;
+        if (t0 >= totalEnd) break;
+        if (! learnStopped && t0 >= learnEnd) { tracks[0].p->toggleGlobalLearn(); learnStopped = true; }
+        const bool measure = t0 >= calibEnd;
+
+        for (auto& tr : tracks) tr.buf.clear();
+        autoKick.buf.clear();
+        for (int i = 0; i < BLOCK; ++i)
+        {
+            const double tt = t0 + i / FS;
+            const float k = syn.kick (tt);
+            float bl, br; syn.bass (bl, br);
+            const float h = syn.hats (tt);
+            const float v = syn.vocal (tt);
+            float pl, pr; syn.pad (pl, pr);
+            tracks[0].buf.setSample (0, i, k);  tracks[0].buf.setSample (1, i, k);
+            tracks[1].buf.setSample (0, i, bl); tracks[1].buf.setSample (1, i, br);
+            tracks[2].buf.setSample (0, i, h);  tracks[2].buf.setSample (1, i, h);
+            tracks[3].buf.setSample (0, i, v);  tracks[3].buf.setSample (1, i, v);
+            tracks[4].buf.setSample (0, i, pl); tracks[4].buf.setSample (1, i, pr);
+            autoKick.buf.setSample (0, i, k);   autoKick.buf.setSample (1, i, k);
+            if (measure)
+            {
+                hatLowIn += std::pow (lpIn.process (h, 0), 2.0);
+                const double tb = std::fmod (tt, BEAT);
+                const float raw = bassLpRaw.process (bl, 0);
+                if (tb > 0.01 && tb < 0.06) rawOn += raw * raw; else if (tb > 0.30 && tb < 0.42) rawOff += raw * raw;
+            }
+        }
+
+        mix.clear();
+        for (int ti = 0; ti < NT; ++ti)
+        {
+            auto& tr = tracks[(size_t) ti];
+            tr.p->processBlock (tr.buf, midi);
+            finite = finite && finiteBuf (tr.buf);
+            for (int c = 0; c < 2; ++c) mix.addFrom (c, 0, tr.buf, c, 0, BLOCK);
+            if (measure)
+                for (int i = 0; i < BLOCK; ++i) tr.meter.push (tr.buf.getSample (0, i), tr.buf.getSample (1, i), true);
+        }
+        autoKick.p->processBlock (autoKick.buf, midi);
+
+        if (measure)
+            for (int i = 0; i < BLOCK; ++i)
+            {
+                const double tt = t0 + i / FS;
+                hatLowOut += std::pow (lpOut.process (tracks[2].buf.getSample (0, i), 0), 2.0);
+                const double tb = std::fmod (tt, BEAT);
+                const float y = bassLp.process (tracks[1].buf.getSample (0, i), 0);
+                if (tb > 0.01 && tb < 0.06) { duckOn += y * y; ++nOn; }
+                else if (tb > 0.30 && tb < 0.42) { duckOff += y * y; ++nOff; }
+            }
+
+        master.processBlock (mix, midi);
+        finite = finite && finiteBuf (mix);
+
+        if (measure)
+        {
+            for (int i = 0; i < BLOCK; ++i) masterMeter.push (mix.getSample (0, i), mix.getSample (1, i), true);
+            tpBuf.makeCopyOf (mix, true);
+            juce::dsp::AudioBlock<float> b (tpBuf);
+            auto up = tpOs.processSamplesUp (b);
+            for (size_t c = 0; c < up.getNumChannels(); ++c)
+                for (size_t j = 0; j < up.getNumSamples(); ++j)
+                    maxTp = std::max (maxTp, (double) std::fabs (up.getSample ((int) c, (int) j)));
+        }
+
+        if (blk == (long) (60.0 * FS / BLOCK)) tracks[3].p->getStateInformation (savedState);
+    }
+
+    CHECK (finite, "nenhum NaN/Inf em nenhuma saida");
+
+    std::printf ("\n[deteccao]\n");
+    CHECK (autoKick.p->effectiveRole() == Role::Kick, "faixa \"Insert 7\" com kick detectada pelo espectro como: %s", roleNames[(int) autoKick.p->effectiveRole()]);
+    CHECK (tracks[2].p->effectiveRole() == Role::Hats, "\"HiHat\" -> %s", roleNames[(int) tracks[2].p->effectiveRole()]);
+    CHECK (tracks[1].p->effectiveGenre() == Genre::Techno, "faixas seguem o genero do master: %s", genreNames[(int) tracks[1].p->effectiveGenre()]);
+
+    std::printf ("\n[niveis por faixa (loudness ativa da saida vs alvo)]\n");
+    for (int i = 0; i < NT; ++i)
+    {
+        auto& tr = tracks[(size_t) i];
+        const double out = tr.meter.integratedLufs();
+        const float tgt = tr.p->targetLufs();
+        auto L = tr.p->learnedCopy();
+        CHECK (std::fabs (out - tgt) < 1.5, "%-9s saida %6.1f LUFS, alvo %6.1f (entrada %6.1f, ganho %+5.1f dB, calibrado %s)",
+               names[i], out, tgt, L.inputLufs, L.gainDb + L.calibTrimDb, L.calibDone ? "sim" : "nao");
+    }
+
+    std::printf ("\n[EQ]\n");
+    const double hatRed = 10.0 * std::log10 ((hatLowOut + 1e-20) / (hatLowIn + 1e-20));
+    CHECK (hatRed < -20.0, "ronco de 40 Hz no hats reduzido em %.1f dB (HPF 300 Hz)", hatRed);
+    {
+        auto L = tracks[3].p->learnedCopy();
+        bool found = false;
+        for (int i = 0; i < L.numCuts; ++i) { std::printf ("         corte vocal: %.0f Hz %.1f dB\n", L.cutFreq[i], L.cutGain[i]); if (std::fabs (std::log2 (L.cutFreq[i] / 1000.0f)) < 0.2f) found = true; }
+        CHECK (found, "ressonancia de 1 kHz do vocal detectada e cortada");
+    }
+
+    std::printf ("\n[sidechain kick -> baixo]\n");
+    {
+        const double on = 10 * std::log10 (duckOn / std::max (1L, nOn) + 1e-20), off = 10 * std::log10 (duckOff / std::max (1L, nOff) + 1e-20);
+        const double rOn = 10 * std::log10 (rawOn / std::max (1L, nOn) + 1e-20), rOff = 10 * std::log10 (rawOff / std::max (1L, nOff) + 1e-20);
+        const double duck = (off - on) - (rOff - rOn);
+        CHECK (duck > 3.0, "grave do baixo abaixa %.1f dB quando o kick bate (perfil Techno: ate 6 dB)", duck);
+    }
+
+    std::printf ("\n[master]\n");
+    {
+        const double integ = masterMeter.integratedLufs();
+        const double tp = 20.0 * std::log10 (maxTp + 1e-12);
+        auto L = master.learnedCopy();
+        CHECK (std::fabs (integ - (-8.6)) < 1.0, "loudness integrada %.2f LUFS (alvo Techno -8.6) [%d passos de calibracao]", integ, L.calibIter);
+        CHECK (tp <= -0.8, "true peak %.2f dBTP (teto -1.0)", tp);
+        CHECK (master.getLatencySamples() > 0, "latencia reportada ao host: %d amostras", master.getLatencySamples());
+    }
+
+    std::printf ("\n[estado salvo]\n");
+    {
+        AutoMixProcessor restored;
+        restored.setStateInformation (savedState.getData(), (int) savedState.getSize());
+        auto a = tracks[3].p->learnedCopy(), b = restored.learnedCopy();
+        CHECK (b.valid && std::fabs (a.gainDb - b.gainDb) < 0.01f && a.numCuts == b.numCuts, "aprendizado restaurado do projeto (ganho %.1f dB, %d cortes)", b.gainDb, b.numCuts);
+    }
+
+    std::printf ("\n%s (%d falhas)\n", failures == 0 ? "TODOS OS TESTES PASSARAM" : "HA FALHAS", failures);
+    return failures == 0 ? 0 : 1;
+}

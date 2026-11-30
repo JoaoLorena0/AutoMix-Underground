@@ -1,0 +1,154 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include "DSP.h"
+#include "Profiles.h"
+#include "SharedBus.h"
+
+namespace amu
+{
+
+// O que foi aprendido na analise (salvo junto com o projeto)
+struct Learned
+{
+    bool  valid = false;
+    float inputLufs = -150.0f;     // loudness ativa medida na entrada
+    float gainDb = 0.0f;           // ganho automatico
+    int   numCuts = 0;
+    float cutFreq[3] {}, cutGain[3] {}, cutQ[3] {};
+    float tiltSlope = 0.0f;        // dB/oitava medido
+    int   detectedRole = 0;        // role sugerido pelo espectro (0 = nao detectado)
+    // calibracao fina (segunda passada medindo a saida)
+    bool  calibDone = false;
+    int   calibIter = 0;
+    float calibTrimDb = 0.0f;
+};
+
+class AutoMixProcessor : public juce::AudioProcessor
+{
+public:
+    AutoMixProcessor();
+    ~AutoMixProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "AutoMix Underground"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+    void updateTrackProperties (const TrackProperties& properties) override;
+
+    // ---- usado pela interface e pelos testes
+    juce::AudioProcessorValueTreeState apvts;
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    void toggleGlobalLearn();
+    bool isLearning() const { return amLearning.load(); }
+    int  instanceCount() const { return SharedBus::get().countInstances(); }
+
+    bool  isMaster() const;
+    Role  effectiveRole() const { return (Role) effRole.load(); }
+    Genre effectiveGenre() const { return (Genre) effGenre.load(); }
+    float targetLufs() const { return curTarget.load(); }
+    float outShortLufs() const { return dispShort.load(); }
+    float outIntegratedLufs() const { return dispIntegrated.load(); }
+    float gainReductionDb() const { return dispGr.load(); }
+    float duckDb() const { return dispDuck.load(); }
+    juce::String trackName() const;
+    Learned learnedCopy() const;
+    juce::String statusText() const;
+
+    // forca o nome da faixa (testes / hosts sem suporte)
+    void setTrackNameForTest (const juce::String& n) { TrackProperties p; p.name = n; updateTrackProperties (p); }
+
+private:
+    void startLearn();
+    void finishLearn();
+    void updateConfig (int numCh);
+    void processTrack (juce::AudioBuffer<float>&);
+    void processMaster (juce::AudioBuffer<float>&);
+    float trackTargetLufs (Role r, Genre g) const;
+    Role  roleFromSpectrum (const std::array<float, SpectrumLearner::numBands>& db, float crest, float dynFrac) const;
+
+    double sr = 48000.0;
+    int maxBlock = 512;
+    int slotIndex = -1;
+
+    // aprendizado
+    std::atomic<bool> amLearning { false };
+    int lastGeneration = -1;
+    LoudnessMeter meterIn, meterOut;
+    SpectrumLearner spectrum;
+    std::unique_ptr<juce::dsp::FFT> fft;
+    std::vector<float> fftBuf;
+    float learnPeak = 0.0f;
+    std::vector<float> chunkDb;
+    float chunkAcc = 0.0f;
+    int chunkCount = 0, chunkLen = 240;
+    float prevCalibTrim = 0.0f, prevCalibOut = 0.0f;
+    Learned learned;
+    mutable juce::SpinLock learnedLock;
+    std::atomic<int> learnedVersion { 0 };
+
+    // cadeia de faixa
+    Biquad hpf1, hpf2, cuts[3], shelf, vocalDip, lofiLp;
+    LR4 monoSplit, duckSplit, kickDetSplit;
+    Biquad vocalDetHp, vocalDetLp;
+    Compressor comp;
+    Envelope kickEnv, vocalEnv, duckSmooth;
+    float kickPeak = 0.0f, vocalPeakDb = -100.0f;
+    float smoothGain = 1.0f, smoothPost = 1.0f;
+    float curDipDb = 0.0f;
+    int dipCounter = 0;
+
+    // cadeia do master
+    Biquad mLow, mHigh, mLp;
+    LR4 mMono;
+    Compressor glue;
+    Envelope glueRms;
+    std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
+    LookaheadLimiter limiter;
+    float mClipT = 1.0f, mCeil = 0.89f;
+    int masterLatency = 0;
+
+    // configuracao atual
+    juce::int64 cfgKey = -1;
+    RoleProfile rp {};
+    GenreProfile gp {};
+    float amount = 1.0f;
+    bool hasLofiLp = false;
+
+    std::atomic<int> effRole { 0 }, effGenre { 1 }, nameRole { 0 };
+    std::atomic<float> curTarget { -18.0f }, dispShort { -150.0f }, dispIntegrated { -150.0f }, dispGr { 0.0f }, dispDuck { 0.0f };
+    int dispCounter = 0;
+    juce::String trkName;
+    mutable juce::SpinLock nameLock;
+
+    std::atomic<float>* pMode = nullptr;
+    std::atomic<float>* pRole = nullptr;
+    std::atomic<float>* pGenre = nullptr;
+    std::atomic<float>* pAmount = nullptr;
+    std::atomic<float>* pTrim = nullptr;
+    std::atomic<float>* pActive = nullptr;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoMixProcessor)
+};
+
+} // namespace amu
