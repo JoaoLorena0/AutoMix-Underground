@@ -377,11 +377,13 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         if (slotIndex >= 0) { bus.slot (slotIndex).kickEnv = 0.0f; bus.slot (slotIndex).vocalEnv = 0.0f; }
         dispGr = 0.0f; dispDuck = 0.0f;
+        dispPeak = buffer.getMagnitude (0, n);
         return;
     }
 
     if (master) processMaster (buffer);
     else        processTrack (buffer);
+    dispPeak = buffer.getMagnitude (0, n);
 }
 
 void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
@@ -611,8 +613,8 @@ juce::String AutoMixProcessor::statusText() const
 {
     const Learned L = learnedCopy();
     juce::String s;
-    if (amLearning) return "Aprendendo... toque a musica (ou o trecho mais cheio) e clique de novo em Aprender.";
-    if (! L.valid) return "Ainda nao aprendeu. Clique em Aprender, toque a musica e clique de novo.";
+    if (amLearning) return "Ouvindo... toque a musica (ou o trecho mais cheio) e aperte PARAR.";
+    if (! L.valid) return "Ainda nao ouviu a musica. Aperte OUVIR, toque a musica e depois aperte PARAR.";
 
     if (isMaster())
     {

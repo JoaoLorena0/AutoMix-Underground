@@ -27,6 +27,7 @@ set (AMU_SOURCES
 
 juce_add_plugin (AutoMixUnderground
     COMPANY_NAME "Joao Lorena"
+    BUNDLE_ID com.joaolorena.automixunderground
     PLUGIN_MANUFACTURER_CODE Jlor
     PLUGIN_CODE AmUg
     FORMATS VST3
@@ -57,4 +58,12 @@ if (AMU_BUILD_TESTS)
     target_include_directories (AutoMixTests PRIVATE Source)
     target_compile_definitions (AutoMixTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries (AutoMixTests PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+endif()
+
+if (AMU_BUILD_TESTS)
+    juce_add_console_app (AutoMixPreview PRODUCT_NAME "AutoMixPreview")
+    target_sources (AutoMixPreview PRIVATE Tests/Preview.cpp ${AMU_SOURCES})
+    target_include_directories (AutoMixPreview PRIVATE Source)
+    target_compile_definitions (AutoMixPreview PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
+    target_link_libraries (AutoMixPreview PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
 endif()

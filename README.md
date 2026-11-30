@@ -1,2 +1,72 @@
-# AutoMix-Underground
-Plugin for FL Studio for mastering and mixing songs
+# AutoMix Underground
+
+Plugin VST3 de **mixagem e masterização automáticas** para FL Studio (funciona em qualquer DAW com VST3), pensado para música underground: techno, hard techno, house, drum & bass, dubstep, trap/drill, phonk, funk BR e boom bap/lo-fi.
+
+![Interface](docs/interface.png)
+
+A interface tem estilo PS1, com o **Grave**: um sapinho DJ low poly que dorme, ouve a música e dança no kick.
+
+## Instalação (Windows)
+
+1. Baixe o `.zip` da versão mais recente na aba **Actions** deste repositório (artefato `AutoMix-Underground-Windows`).
+2. Copie a pasta `AutoMix Underground.vst3` para `C:\Program Files\Common Files\VST3\`.
+3. No FL: **Options > Manage plugins > Find more plugins**. O plugin aparece em *Effects*.
+
+## Como usar
+
+1. Coloque uma instância do AutoMix em **cada canal** do mixer (kick, 808, vocal, hats...) e uma instância no **Master**, com o modo **MASTER**.
+2. No Master, escolha o **gênero**. Os canais em "SEGUE MASTER" usam o mesmo gênero.
+3. Dê nomes aos canais (Kick, 808, Vocal, Hat...). O plugin lê o nome do canal para saber o instrumento. Se o nome for genérico, ele detecta pelo som. Você também pode escolher o instrumento na barra de baixo.
+4. Aperte **OUVIR** em qualquer instância (todas começam a ouvir juntas), toque a música inteira ou o trecho mais cheio, e aperte **PARAR**.
+5. Deixe a música tocar mais uns 10 a 30 segundos: o plugin faz uma **calibração fina** medindo a própria saída. Quando o volume chega no alvo, o Grave fica feliz.
+
+O aprendizado fica salvo no projeto.
+
+## O que ele faz
+
+**Em cada canal**
+- Ganho automático até o nível-alvo do instrumento, medido em loudness (LUFS).
+- Filtro passa-alta por instrumento (ex.: hats em 300 Hz, vocal em 90 Hz).
+- Corta até 3 ressonâncias encontradas no espectro médio.
+- Compressão com preset por instrumento.
+- Grave em mono para kick, 808 e baixo.
+- **Sidechain automático:** o grave do baixo/808 abaixa quando o kick bate. As instâncias conversam entre si, sem precisar rotear nada.
+- **Espaço para o vocal:** synths, pads e guitarras abrem espaço em 1,5–5 kHz quando o vocal canta.
+
+**No Master**
+- Correção de inclinação espectral (mais grave ou mais agudo) conforme o gênero.
+- Grave em mono, compressor de cola, clipper suave e limiter com lookahead, os dois em 4x oversampling.
+- Volume final ajustado sozinho até a loudness-alvo do gênero, com teto de −1 dBTP.
+
+Os alvos de cada gênero e as regras usadas estão em [docs/PESQUISA.md](docs/PESQUISA.md).
+
+## Controles
+
+| Controle | Função |
+|---|---|
+| FAIXA / MASTER | Modo da instância |
+| ◀ gênero ▶ | Perfil de gênero |
+| ◀ instrumento ▶ | Instrumento do canal (AUTO = pelo nome ou pelo som) |
+| INTENS | Quanto da correção automática é aplicada (0–100%) |
+| AJUSTE | Volume manual depois da correção (±12 dB) |
+| ON | Liga/desliga o processamento |
+| OUVIR / PARAR | Liga/desliga o aprendizado em todas as instâncias |
+| INFO | Mostra o que foi medido e aplicado |
+
+Dica: dois cliques num knob voltam ele ao padrão.
+
+## Compilar
+
+```
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target AutoMixUnderground_VST3 AutoMixTests
+./build/AutoMixTests_artefacts/Release/AutoMixTests
+```
+
+O JUCE 8 é baixado automaticamente. O GitHub Actions compila Windows e macOS, roda os testes e valida o plugin com o pluginval (strictness 10).
+
+## Limitações
+
+- Funciona com as instâncias no mesmo processo (padrão do FL). Se você marcar o plugin como *bridged*, o sidechain e o "OUVIR" em grupo param de funcionar entre instâncias.
+- Os alvos de phonk, funk BR e lo-fi são estimativas: não achei medições publicadas para esses gêneros.
+- É um ponto de partida para a mixagem, não substitui o seu ouvido.

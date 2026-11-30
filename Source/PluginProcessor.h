@@ -35,6 +35,7 @@ public:
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -71,6 +72,7 @@ public:
     float outIntegratedLufs() const { return dispIntegrated.load(); }
     float gainReductionDb() const { return dispGr.load(); }
     float duckDb() const { return dispDuck.load(); }
+    float outPeak() const { return dispPeak.load(); }
     juce::String trackName() const;
     Learned learnedCopy() const;
     juce::String statusText() const;
@@ -136,7 +138,7 @@ private:
     bool hasLofiLp = false;
 
     std::atomic<int> effRole { 0 }, effGenre { 1 }, nameRole { 0 };
-    std::atomic<float> curTarget { -18.0f }, dispShort { -150.0f }, dispIntegrated { -150.0f }, dispGr { 0.0f }, dispDuck { 0.0f };
+    std::atomic<float> curTarget { -18.0f }, dispShort { -150.0f }, dispIntegrated { -150.0f }, dispGr { 0.0f }, dispDuck { 0.0f }, dispPeak { 0.0f };
     int dispCounter = 0;
     juce::String trkName;
     mutable juce::SpinLock nameLock;

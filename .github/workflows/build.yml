@@ -1,0 +1,66 @@
+name: Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configurar
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Compilar plugin e testes
+        shell: bash
+        run: cmake --build build --config Release --parallel 4 --target AutoMixUnderground_VST3 AutoMixTests
+
+      - name: Rodar testes
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            ./build/AutoMixTests_artefacts/Release/AutoMixTests.exe
+          else
+            ./build/AutoMixTests_artefacts/Release/AutoMixTests
+          fi
+
+      - name: Validar com pluginval (strictness 10)
+        shell: bash
+        run: |
+          VST3="build/AutoMixUnderground_artefacts/Release/VST3/AutoMix Underground.vst3"
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            curl -sL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+            7z x -y pv.zip > /dev/null
+            ./pluginval.exe --strictness-level 10 --validate-in-process --timeout-ms 600000 "$VST3"
+          else
+            curl -sL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+            unzip -oq pv.zip
+            ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process --timeout-ms 600000 "$VST3"
+          fi
+
+      - name: Empacotar
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp -R "build/AutoMixUnderground_artefacts/Release/VST3/AutoMix Underground.vst3" dist/
+          cp README.md dist/LEIA-ME.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoMix-Underground-${{ matrix.name }}
+          path: dist
