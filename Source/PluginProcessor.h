@@ -5,6 +5,7 @@
 #include "DSP.h"
 #include "Profiles.h"
 #include "SharedBus.h"
+#include "PluginBrain.h"
 
 namespace amu
 {
@@ -23,9 +24,19 @@ struct Learned
     bool  calibDone = false;
     int   calibIter = 0;
     float calibTrimDb = 0.0f;
+    // medidas para o cerebro escolher plugins
+    float crest = 0.0f, dynFrac = 0.0f, highFrac = 0.0f, corr = 1.0f, noiseFloorDb = -120.0f;
 };
 
-class AutoMixProcessor : public juce::AudioProcessor
+// plugins do usuario carregados dentro do AutoMix
+struct HostedChain
+{
+    std::vector<std::unique_ptr<juce::AudioPluginInstance>> plugins;
+    juce::StringArray labels;
+    int latency = 0;
+};
+
+class AutoMixProcessor : public juce::AudioProcessor, private juce::Timer
 {
 public:
     AutoMixProcessor();
@@ -77,10 +88,20 @@ public:
     Learned learnedCopy() const;
     juce::String statusText() const;
 
+    // cadeia de plugins externos
+    void rebuildChainNow();                                    // message thread
+    void setChainForTest (std::unique_ptr<HostedChain> c);    // testes
+    juce::String chainInfo() const;
+    bool chainHasFailed() const { return chainFailed.load(); }
+    static Analysis analysisFrom (const Learned& L);
+
     // forca o nome da faixa (testes / hosts sem suporte)
     void setTrackNameForTest (const juce::String& n) { TrackProperties p; p.name = n; updateTrackProperties (p); }
 
 private:
+    void timerCallback() override;
+    void runChain (juce::AudioBuffer<float>&);
+    void installChain (std::unique_ptr<HostedChain>);
     void startLearn();
     void finishLearn();
     void updateConfig (int numCh);
@@ -149,6 +170,18 @@ private:
     std::atomic<float>* pAmount = nullptr;
     std::atomic<float>* pTrim = nullptr;
     std::atomic<float>* pActive = nullptr;
+    std::atomic<float>* pExternal = nullptr;
+
+    std::unique_ptr<HostedChain> chain;
+    juce::SpinLock chainLock;
+    std::atomic<bool> chainDirty { false }, chainFailed { false }, wantMeterReset { false };
+    std::atomic<int> chainLatency { 0 };
+    juce::int64 chainKey = -1;
+    juce::String chainText;
+    mutable juce::SpinLock chainTextLock;
+    juce::AudioBuffer<float> scratch;
+    juce::MidiBuffer emptyMidi;
+    double sLL = 0, sRR = 0, sLR = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AutoMixProcessor)
 };

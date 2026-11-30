@@ -73,6 +73,75 @@ struct Synth
     }
 };
 
+
+// ---- plugin falso para testar o "cerebro" e a cadeia sem precisar dos plugins do usuario
+class FakePlugin : public juce::AudioPluginInstance
+{
+public:
+    explicit FakePlugin (float gainDb, bool explode = false, bool compressorParams = false)
+        : AudioPluginInstance (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo()).withOutput ("Out", juce::AudioChannelSet::stereo())),
+          gain (amu::dbToGain (gainDb)), boom (explode)
+    {
+        juce::ignoreUnused (compressorParams);
+    }
+    void fillInPluginDescription (juce::PluginDescription& d) const override { d.name = "Fake"; d.pluginFormatName = "Fake"; }
+    const juce::String getName() const override { return "Fake"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override { b.applyGain (boom ? 100.0f : gain); }
+    using AudioProcessor::processBlock;
+    double getTailLengthSeconds() const override { return 0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+private:
+    float gain; bool boom;
+};
+
+// processador com parametros parecidos com os de um compressor de verdade
+class FakeParams : public juce::AudioProcessor
+{
+public:
+    explicit FakeParams (bool withParams)
+    {
+        if (! withParams) return;
+        using namespace juce;
+        auto dB = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " dB"; });
+        auto ms = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 1) + " ms"; });
+        auto rt = AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return String (v, 2) + ":1"; });
+        addParameter (thr = new AudioParameterFloat (ParameterID { "thr", 1 }, "Threshold", NormalisableRange<float> (-60.0f, 0.0f, 0.0f, 2.0f), -10.0f, dB));
+        addParameter (ratio = new AudioParameterFloat (ParameterID { "ratio", 1 }, "Ratio", NormalisableRange<float> (1.0f, 20.0f, 0.0f, 0.4f), 1.0f, rt));
+        addParameter (atk = new AudioParameterFloat (ParameterID { "atk", 1 }, "Attack", NormalisableRange<float> (0.1f, 300.0f, 0.0f, 0.3f), 50.0f, ms));
+        addParameter (new AudioParameterFloat (ParameterID { "in", 1 }, "Input Gain", NormalisableRange<float> (-24.0f, 24.0f), 0.0f, dB));
+    }
+    const juce::String getName() const override { return "FakeParams"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
+    using AudioProcessor::processBlock;
+    double getTailLengthSeconds() const override { return 0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+    juce::AudioParameterFloat *thr = nullptr, *ratio = nullptr, *atk = nullptr;
+};
+
 struct Track
 {
     std::unique_ptr<AutoMixProcessor> p;
@@ -127,6 +196,39 @@ int main()
         for (int i = 0; i < (int) FS * 5; ++i) { const float x = a * (float) std::sin (2 * kPi * 997.0 * i / FS); m.push (x, x, true); }
         const double l = m.integratedLufs();
         CHECK (std::fabs (l - (-20.0)) < 0.3, "seno estereo -20 dBFS = %.2f LUFS (esperado ~ -20.0)", l);
+    }
+
+
+    // ---- cerebro: regras e escrita de parametros
+    std::printf ("\n[cerebro]\n");
+    {
+        Analysis a; a.valid = true; a.crest = 12; a.highFrac = 0.05f; a.corr = 0.5f; a.noiseFloorDb = -80;
+        auto n808 = decideChain (Role::Sub808, Genre::Phonk, a);
+        CHECK (! n808.empty() && n808[0].fn == Fn::Saturate && n808[0].amount > 0.7f, "808 no phonk pede saturacao forte (%zu passos)", n808.size());
+        Analysis v = a; v.noiseFloorDb = -50; v.highFrac = 0.005f;
+        auto nv = decideChain (Role::Vocal, Genre::Trap, v);
+        CHECK (nv.size() == 3 && nv[0].fn == Fn::Denoise && nv[2].fn == Fn::Air, "vocal com chiado e abafado: limpeza -> compressao -> brilho");
+        auto nk = decideChain (Role::Kick, Genre::House, a);
+        CHECK (nk.empty(), "kick com ataque bom no house: nada extra");
+        Analysis dark = a; dark.highFrac = 0.001f;
+        CHECK (decideMaster (Genre::LoFi, dark).empty(), "lo-fi escuro no master: nao mexe (escuro e o estilo)");
+
+        FakeParams fp (true);
+        auto book = recipeBook (0.5f, -22.0f);
+        const Recipe* comp = nullptr;
+        for (auto& rc : book) if (rc.label == "kHs Compressor") comp = &rc;
+        juce::String log;
+        const bool ok = comp != nullptr && applyRecipe (fp, *comp, log);
+        CHECK (ok, "receita do compressor casou com os parametros do plugin");
+        CHECK (std::fabs (fp.thr->get() - (-22.0f)) < 0.3f, "threshold = %.2f dB (alvo -22)", fp.thr->get());
+        CHECK (std::fabs (fp.ratio->get() - 3.0f) < 0.1f, "ratio = %.2f:1 (alvo 3)", fp.ratio->get());
+        CHECK (std::fabs (fp.atk->get() - 10.0f) < 0.5f, "attack = %.1f ms (alvo 10)", fp.atk->get());
+
+        FakeParams plain (false);
+        const Recipe* air = nullptr;
+        for (auto& rc : book) if (rc.fn == Fn::Air) air = &rc;
+        juce::String log2;
+        CHECK (air != nullptr && ! applyRecipe (plain, *air, log2), "plugin sem os parametros certos e recusado");
     }
 
     // ---- sessao completa
@@ -306,6 +408,44 @@ int main()
         restored.setStateInformation (savedState.getData(), (int) savedState.getSize());
         auto a = tracks[3].p->learnedCopy(), b = restored.learnedCopy();
         CHECK (b.valid && std::fabs (a.gainDb - b.gainDb) < 0.01f && a.numCuts == b.numCuts, "aprendizado restaurado do projeto (ganho %.1f dB, %d cortes)", b.gainDb, b.numCuts);
+    }
+
+
+    std::printf ("\n[cadeia de plugins externos]\n");
+    {
+        // faixa com um plugin externo que sobe 6 dB: a calibracao tem que compensar
+        AutoMixProcessor tp;
+        tp.setTrackNameForTest ("Pad");
+        tp.setPlayConfigDetails (2, 2, FS, BLOCK);
+        tp.prepareToPlay (FS, BLOCK);
+        Synth s2;
+        juce::AudioBuffer<float> b (2, BLOCK);
+        LoudnessMeter m; m.prepare (FS); m.setCollect (true);
+        auto runFor = [&] (double secs, bool measure)
+        {
+            for (int k = 0; k < (int) (secs * FS / BLOCK); ++k)
+            {
+                for (int i = 0; i < BLOCK; ++i) { float l, r; s2.pad (l, r); b.setSample (0, i, l); b.setSample (1, i, r); }
+                tp.processBlock (b, midi);
+                if (measure) for (int i = 0; i < BLOCK; ++i) m.push (b.getSample (0, i), b.getSample (1, i), true);
+            }
+        };
+        tp.toggleGlobalLearn(); runFor (4.0, false); tp.toggleGlobalLearn(); runFor (0.1, false);
+        auto ch = std::make_unique<HostedChain>();
+        ch->plugins.push_back (std::make_unique<FakePlugin> (6.0f));
+        ch->labels.add ("Fake +6 dB");
+        tp.setChainForTest (std::move (ch));
+        runFor (10.0, false);
+        runFor (5.0, true);
+        const double out = m.integratedLufs();
+        CHECK (std::fabs (out - tp.targetLufs()) < 1.5, "com plugin externo (+6 dB) a saida ficou em %.1f LUFS (alvo %.1f)", out, tp.targetLufs());
+
+        // plugin que explode o sinal: a cadeia desliga e o audio continua valido
+        auto bad = std::make_unique<HostedChain>();
+        bad->plugins.push_back (std::make_unique<FakePlugin> (0.0f, true));
+        tp.setChainForTest (std::move (bad));
+        runFor (0.5, false);
+        CHECK (tp.chainHasFailed() && finiteBuf (b) && b.getMagnitude (0, BLOCK) < 2.0f, "plugin que explode e desligado na hora (pico %.2f)", b.getMagnitude (0, BLOCK));
     }
 
     std::printf ("\n%s (%d falhas)\n", failures == 0 ? "TODOS OS TESTES PASSARAM" : "HA FALHAS", failures);

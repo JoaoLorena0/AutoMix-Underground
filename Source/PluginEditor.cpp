@@ -38,6 +38,7 @@ namespace
     const Rect rTabMaster { 117, SY + 3, 43, 11 };
     const Rect rGenre     { 66, SY + 17, 108, 11 };
     const Rect rBar       { SX + 24, SY + 99, SW - 48, 11 };
+    const Rect rExt       { SX + 3, SY + 3, 41, 11 };
     const int knobL_x = SX + 24, knobR_x = SX + SW - 24, knob_y = SY + 78, knobR = 8;
     const int btnY = 172, btnL = 64, btnC = 120, btnRx = 176;
 
@@ -365,6 +366,13 @@ void AutoMixEditor::drawHud()
         if (on) cv.text (r.x + 4, r.y + 2, s, rgb (30, 20, 50));
         else    cv.textShadow (r.x + 4, r.y + 2, s, rgb (190, 180, 210), cShadow);
     };
+    {
+        const bool ext = proc.apvts.getRawParameterValue ("external")->load() > 0.5f;
+        const bool fail = proc.chainHasFailed();
+        cv.fill (rExt.x, rExt.y, rExt.w, rExt.h, fail ? rgb (120, 30, 40) : (ext ? rgb (40, 120, 90) : rgb (24, 16, 40)));
+        cv.rect (rExt.x, rExt.y, rExt.w, rExt.h, rgb (16, 10, 28));
+        cv.textShadow (rExt.x + 3, rExt.y + 2, ext ? "PLUG+" : "PLUG-", cText, cShadow);
+    }
     tab (rTabTrack, "FAIXA", ! master);
     tab (rTabMaster, "MASTER", master);
 
@@ -418,7 +426,7 @@ void AutoMixEditor::drawHud()
 
 void AutoMixEditor::drawInfo()
 {
-    const int x = SX + 14, y = SY + 30, w = SW - 28, h = 66;
+    const int x = SX + 6, y = SY + 16, w = SW - 12, h = SH - 20;
     cv.fillBlend (x, y, w, h, rgb (10, 6, 20), 0.88f);
     cv.rect (x, y, w, h, rgb (126, 224, 181));
 
@@ -474,7 +482,8 @@ AutoMixEditor::Hit AutoMixEditor::hitAt (juce::Point<int> p) const
     if (inCircle (btnC, btnY, 21)) return Hit::BtnLearn;
     if (inCircle (btnL, btnY, 15)) return Hit::BtnActive;
     if (inCircle (btnRx, btnY, 15)) return Hit::BtnInfo;
-    if (showInfo && x >= SX && x < SX + SW && y >= SY + 28 && y < SY + 98) return Hit::None;
+    if (showInfo && x >= SX && x < SX + SW && y >= SY + 16 && y < SY + SH) return Hit::None;
+    if (rExt.contains (x, y)) return Hit::ExtToggle;
     if (rTabTrack.contains (x, y)) return Hit::TabTrack;
     if (rTabMaster.contains (x, y)) return Hit::TabMaster;
     if (rGenre.contains (x, y)) return x < rGenre.x + rGenre.w / 2 ? Hit::GenrePrev : Hit::GenreNext;
@@ -532,6 +541,9 @@ void AutoMixEditor::mouseDown (const juce::MouseEvent& e)
             break;
         case Hit::BtnLearn: proc.toggleGlobalLearn(); break;
         case Hit::BtnInfo:  showInfo = ! showInfo; break;
+        case Hit::ExtToggle:
+            setParam ("external", proc.apvts.getRawParameterValue ("external")->load() > 0.5f ? 0.0f : 1.0f);
+            break;
         case Hit::None: default: break;
     }
 }

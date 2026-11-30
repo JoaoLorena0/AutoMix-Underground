@@ -25,6 +25,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoMixProcessor::createLayo
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "trim", 1 }, "Ajuste de volume", NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f,
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "active", 1 }, "Processamento ativo", true));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "external", 1 }, "Usar meus plugins", true));
     return l;
 }
 
@@ -39,11 +40,18 @@ AutoMixProcessor::AutoMixProcessor()
     pAmount = apvts.getRawParameterValue ("amount");
     pTrim   = apvts.getRawParameterValue ("trim");
     pActive = apvts.getRawParameterValue ("active");
+    pExternal = apvts.getRawParameterValue ("external");
     slotIndex = SharedBus::get().acquire();
+    startTimer (300);
 }
 
 AutoMixProcessor::~AutoMixProcessor()
 {
+    stopTimer();
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        chain.reset();
+    }
     SharedBus::get().release (slotIndex);
 }
 
@@ -91,7 +99,13 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     monoSplit.reset(); duckSplit.reset(); kickDetSplit.reset(); mMono.reset();
     smoothGain = 1.0f; smoothPost = 1.0f; kickPeak = 0.0f; vocalPeakDb = -100.0f; curDipDb = 0.0f;
     cfgKey = -1;
-    setLatencySamples (isMaster() ? masterLatency : 0);
+    scratch.setSize (2, maxBlock, false, true, true);
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        if (chain != nullptr)
+            for (auto& pl : chain->plugins) pl->prepareToPlay (sr, maxBlock);
+    }
+    setLatencySamples ((isMaster() ? masterLatency : 0) + chainLatency.load());
 }
 
 float AutoMixProcessor::trackTargetLufs (Role r, Genre g) const
@@ -146,6 +160,7 @@ void AutoMixProcessor::startLearn()
     spectrum.reset();
     learnPeak = 0.0f;
     chunkDb.clear(); chunkAcc = 0; chunkCount = 0;
+    sLL = sRR = sLR = 0;
 }
 
 void AutoMixProcessor::finishLearn()
@@ -182,6 +197,29 @@ void AutoMixProcessor::finishLearn()
     L.valid = true;
     L.inputLufs = (float) lufs;
     L.detectedRole = (int) roleFromSpectrum (db, crest, dynFrac);
+    L.crest = crest;
+    L.dynFrac = dynFrac;
+    L.corr = (sLL > 0 && sRR > 0) ? (float) (sLR / std::sqrt (sLL * sRR)) : 1.0f;
+    {
+        double tot = 0, hiE = 0;
+        for (int k = 0; k < SpectrumLearner::numBands; ++k)
+        {
+            if (db[(size_t) k] < -140.0f) continue;
+            const double pw = std::pow (10.0, db[(size_t) k] / 10.0);
+            tot += pw;
+            if (SpectrumLearner::bandFreq (k) > 8000.0f) hiE += pw;
+        }
+        L.highFrac = tot > 0 ? (float) (hiE / tot) : 0.0f;
+    }
+    {
+        std::vector<float> nonSilent;
+        for (float v : chunkDb) if (v > -100.0f) nonSilent.push_back (v);
+        if (nonSilent.size() > 20)
+        {
+            std::nth_element (nonSilent.begin(), nonSilent.begin() + (long) (nonSilent.size() / 20), nonSilent.end());
+            L.noiseFloorDb = nonSilent[nonSilent.size() / 20];
+        }
+    }
 
     const bool master = isMaster();
     const Genre g = effectiveGenre();
@@ -248,6 +286,7 @@ void AutoMixProcessor::finishLearn()
     }
     learnedVersion.fetch_add (1);
     meterOut.resetIntegrated();
+    chainDirty = true;
 }
 
 void AutoMixProcessor::updateConfig (int numCh)
@@ -344,7 +383,16 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     else if (! learnOn && amLearning) finishLearn();
     lastGeneration = gen;
 
-    const int wantLatency = master ? masterLatency : 0;
+    // se instrumento/genero/modo/aprendizado mudarem, a cadeia de plugins e refeita
+    {
+        const bool ext = pExternal->load() > 0.5f;
+        const juce::int64 ck = (master ? 1 : 0) | ((juce::int64) r << 1) | ((juce::int64) g << 6) | ((juce::int64) (ext ? 1 : 0) << 11)
+                             | ((juce::int64) (unsigned) learnedVersion.load() << 12);
+        if (ck != chainKey) { chainKey = ck; chainDirty = true; }
+    }
+    if (wantMeterReset.exchange (false)) meterOut.resetIntegrated();
+
+    const int wantLatency = (master ? masterLatency : 0) + chainLatency.load();
     if (getLatencySamples() != wantLatency) setLatencySamples (wantLatency);
 
     updateConfig (numCh);
@@ -357,6 +405,7 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         {
             meterIn.push (L[i], R[i], numCh > 1);
             learnPeak = std::max (learnPeak, std::max (std::fabs (L[i]), std::fabs (R[i])));
+            sLL += (double) L[i] * L[i]; sRR += (double) R[i] * R[i]; sLR += (double) L[i] * R[i];
             const float mo = 0.5f * (L[i] + R[i]);
             chunkAcc += mo * mo;
             if (++chunkCount >= chunkLen)
@@ -416,7 +465,6 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
     for (int i = 0; i < n; ++i)
     {
         smoothGain = targetGain + 0.9995f * (smoothGain - targetGain);
-        smoothPost = targetPost + 0.9995f * (smoothPost - targetPost);
         float l = L[i] * smoothGain;
         float r = stereo ? R[i] * smoothGain : l;
         const float mono = 0.5f * (l + r);
@@ -465,10 +513,19 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
             if (stereo) { duckSplit.split (r, 1, lo, hi); r = lo * dg + hi; }
         }
 
-        l *= smoothPost; r *= smoothPost;
-        meterOut.push (l, r, stereo);
         L[i] = l;
         if (stereo) R[i] = r;
+    }
+
+    // plugins do usuario (depois da cadeia interna, antes do volume final)
+    runChain (buffer);
+
+    for (int i = 0; i < n; ++i)
+    {
+        smoothPost = targetPost + 0.9995f * (smoothPost - targetPost);
+        L[i] *= smoothPost;
+        if (stereo) R[i] *= smoothPost;
+        meterOut.push (L[i], stereo ? R[i] : L[i], stereo);
     }
 
     // publica atividade para as outras instancias
@@ -538,6 +595,8 @@ void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
         if (stereo) R[i] = r * cg;
     }
 
+    runChain (buffer);
+
     // clipper + limiter em 4x oversampling (aproxima true peak)
     juce::dsp::AudioBlock<float> block (buffer.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
     auto up = oversampler->processSamplesUp (block);
@@ -588,6 +647,199 @@ void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
     if (++dispCounter % 20 == 0) dispIntegrated = (float) meterOut.integratedLufs();
 }
 
+// ------------------------------------------------------------------ plugins do usuario
+Analysis AutoMixProcessor::analysisFrom (const Learned& L)
+{
+    Analysis a;
+    a.valid = L.valid; a.lufs = L.inputLufs; a.crest = L.crest; a.dynFrac = L.dynFrac; a.tilt = L.tiltSlope;
+    a.highFrac = L.highFrac; a.corr = L.corr; a.noiseFloorDb = L.noiseFloorDb;
+    return a;
+}
+
+void AutoMixProcessor::runChain (juce::AudioBuffer<float>& buffer)
+{
+    if (pExternal->load() < 0.5f || chainFailed.load()) return;
+    const juce::SpinLock::ScopedTryLockType sl (chainLock);
+    if (! sl.isLocked() || chain == nullptr || chain->plugins.empty()) return;
+    const int n = buffer.getNumSamples(), nch = std::min (2, buffer.getNumChannels());
+    if (n > scratch.getNumSamples()) return;
+
+    float inPeak = 0.0f;
+    for (int c = 0; c < nch; ++c) { scratch.copyFrom (c, 0, buffer, c, 0, n); inPeak = std::max (inPeak, buffer.getMagnitude (c, 0, n)); }
+    for (auto& pl : chain->plugins)
+    {
+        emptyMidi.clear();
+        pl->processBlock (buffer, emptyMidi);
+    }
+
+    // seguranca: se algum plugin explodir o sinal (NaN ou +18 dB de uma vez acima de 0 dBFS),
+    // desliga a cadeia e devolve o audio de antes
+    const float limit = std::max (inPeak * 8.0f, 1.5f);
+    bool bad = false;
+    for (int c = 0; c < nch && ! bad; ++c)
+    {
+        const float* d = buffer.getReadPointer (c);
+        for (int i = 0; i < n; ++i)
+            if (! std::isfinite (d[i]) || std::fabs (d[i]) > limit) { bad = true; break; }
+    }
+    if (bad)
+    {
+        for (int c = 0; c < nch; ++c) buffer.copyFrom (c, 0, scratch, c, 0, n);
+        chainFailed = true;
+    }
+}
+
+void AutoMixProcessor::installChain (std::unique_ptr<HostedChain> c)
+{
+    const int lat = c != nullptr ? c->latency : 0;
+    {
+        const juce::SpinLock::ScopedLockType sl (chainLock);
+        std::swap (chain, c);
+    }
+    chainFailed = false;
+    chainLatency = lat;
+    {
+        const juce::SpinLock::ScopedLockType sl (learnedLock);
+        if (learned.valid) { learned.calibDone = false; learned.calibIter = 0; }
+    }
+    prevCalibTrim = 0.0f; prevCalibOut = 0.0f;
+    wantMeterReset = true;
+    // 'c' agora tem a cadeia antiga: e destruida aqui, no message thread
+}
+
+void AutoMixProcessor::setChainForTest (std::unique_ptr<HostedChain> c)
+{
+    if (c != nullptr)
+        for (auto& pl : c->plugins) pl->prepareToPlay (sr, maxBlock);
+    installChain (std::move (c));
+}
+
+juce::String AutoMixProcessor::chainInfo() const
+{
+    const juce::SpinLock::ScopedLockType sl (chainTextLock);
+    return chainFailed.load() ? juce::String ("Plugins desligados: um deles gerou audio invalido.") : chainText;
+}
+
+void AutoMixProcessor::timerCallback()
+{
+    if (chainDirty.exchange (false))
+        rebuildChainNow();
+}
+
+static juce::File reportFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+              .getChildFile ("AutoMix Underground").getChildFile ("relatorio_plugins.txt");
+}
+
+void AutoMixProcessor::rebuildChainNow()
+{
+    const bool master = isMaster();
+    const Role r = effectiveRole();
+    const Genre g = effectiveGenre();
+    const Learned L = learnedCopy();
+    const Analysis a = analysisFrom (L);
+    const float amt = pAmount->load() / 100.0f;
+
+    std::vector<Need> needs;
+    if (pExternal->load() > 0.5f)
+        needs = master ? decideMaster (g, a) : decideChain (r, g, a);
+
+    if (needs.empty())
+    {
+        {
+            const juce::SpinLock::ScopedLockType sl (chainTextLock);
+            chainText = pExternal->load() > 0.5f ? (L.valid ? "Nenhum plugin extra necessario." : "") : "Meus plugins: desligado.";
+        }
+        installChain (nullptr);
+        return;
+    }
+
+   #if JUCE_PLUGINHOST_VST3
+    juce::AudioPluginFormatManager fm;
+    auto* vst3 = new juce::VST3PluginFormat();
+    fm.addFormat (vst3);
+    const auto files = vst3->searchPathsForPlugins (vst3->getDefaultLocationsToSearch(), true, false);
+
+    auto newChain = std::make_unique<HostedChain>();
+    juce::String log, report;
+    report << "AutoMix Underground - relatorio de plugins\n";
+    report << "Instrumento: " << roleNames[(int) r] << " | Genero: " << genreNames[(int) g] << (master ? " | MASTER" : "") << "\n";
+    report << "Analise: crest " << juce::String (a.crest, 1) << " dB, agudos " << juce::String (a.highFrac * 100.0f, 1)
+           << "%, correlacao " << juce::String (a.corr, 2) << ", piso " << juce::String (a.noiseFloorDb, 1) << " dB\n\n";
+    report << "VST3 encontrados:\n";
+    for (auto& f : files) report << "  " << f << "\n";
+    report << "\n";
+
+    const float thr = curTarget.load() + 4.0f;
+    for (const auto& need : needs)
+    {
+        auto book = recipeBook (juce::jlimit (0.0f, 1.0f, need.amount * amt), thr);
+        std::stable_sort (book.begin(), book.end(), [] (const Recipe& x, const Recipe& y) { return x.priority > y.priority; });
+        bool done = false;
+        for (const auto& rc : book)
+        {
+            if (rc.fn != need.fn || done) continue;
+            juce::String path;
+            for (auto& f : files)
+            {
+                const auto nm = juce::File (f).getFileName().toLowerCase();
+                if (nm.contains ("automix")) continue;
+                for (const auto& h : rc.fileHints) if (nm.contains (juce::String (h))) { path = f; break; }
+                if (path.isNotEmpty()) break;
+            }
+            if (path.isEmpty()) continue;
+
+            juce::OwnedArray<juce::PluginDescription> types;
+            vst3->findAllTypesForFile (types, path);
+            const juce::PluginDescription* desc = nullptr;
+            for (auto* t : types) if (! t->isInstrument) { desc = t; break; }
+            if (desc == nullptr) continue;
+
+            juce::String err;
+            auto inst = fm.createPluginInstance (*desc, sr, maxBlock, err);
+            if (inst == nullptr) { report << rc.label << ": erro ao abrir (" << err << ")\n"; continue; }
+
+            inst->disableNonMainBuses();
+            auto layout = inst->getBusesLayout();
+            if (layout.inputBuses.size() > 0)  layout.inputBuses.getReference (0) = juce::AudioChannelSet::stereo();
+            if (layout.outputBuses.size() > 0) layout.outputBuses.getReference (0) = juce::AudioChannelSet::stereo();
+            inst->setBusesLayout (layout);
+            if (inst->getTotalNumInputChannels() > 2 || inst->getTotalNumOutputChannels() != 2)
+            { report << rc.label << ": canais incompativeis\n"; continue; }
+
+            report << rc.label << " (" << fnName (need.fn) << ") - parametros:\n";
+            for (auto* prm : inst->getParameters())
+                report << "    [" << prm->getParameterIndex() << "] " << prm->getName (64) << " = " << prm->getCurrentValueAsText() << " " << prm->getLabel() << "\n";
+
+            juce::String rlog;
+            if (! applyRecipe (*inst, rc, rlog)) { report << rlog << "  -> receita nao casou, pulando\n"; continue; }
+            report << "  ajustes:\n" << rlog << "\n";
+
+            inst->prepareToPlay (sr, maxBlock);
+            newChain->latency += inst->getLatencySamples();
+            newChain->labels.add (juce::String (rc.label) + " (" + fnName (need.fn) + ")");
+            newChain->plugins.push_back (std::move (inst));
+            done = true;
+        }
+        if (! done) report << "Nenhum plugin seu serviu para: " << fnName (need.fn) << "\n";
+    }
+
+    auto rf = reportFile();
+    rf.getParentDirectory().createDirectory();
+    rf.replaceWithText (report);
+
+    {
+        const juce::SpinLock::ScopedLockType sl (chainTextLock);
+        chainText = newChain->plugins.empty() ? juce::String ("Nenhum dos seus plugins serviu.")
+                                              : "Meus plugins: " + newChain->labels.joinIntoString (", ");
+    }
+    installChain (newChain->plugins.empty() ? nullptr : std::move (newChain));
+   #else
+    juce::ignoreUnused (needs, amt);
+   #endif
+}
+
 Learned AutoMixProcessor::learnedCopy() const
 {
     const juce::SpinLock::ScopedLockType sl (learnedLock);
@@ -634,6 +886,8 @@ juce::String AutoMixProcessor::statusText() const
         }
         s << (L.calibDone ? "Calibrado." : "Calibrando volume final... deixe tocar.");
     }
+    const auto ci = chainInfo();
+    if (ci.isNotEmpty()) s << "\n" << ci;
     return s;
 }
 
@@ -658,6 +912,11 @@ void AutoMixProcessor::getStateInformation (juce::MemoryBlock& destData)
     e->setAttribute ("calibDone", L.calibDone ? 1 : 0);
     e->setAttribute ("calibIter", L.calibIter);
     e->setAttribute ("calibTrim", L.calibTrimDb);
+    e->setAttribute ("crest", L.crest);
+    e->setAttribute ("dynFrac", L.dynFrac);
+    e->setAttribute ("highFrac", L.highFrac);
+    e->setAttribute ("corr", L.corr);
+    e->setAttribute ("noise", L.noiseFloorDb);
     copyXmlToBinary (*xml, destData);
 }
 
@@ -683,6 +942,11 @@ void AutoMixProcessor::setStateInformation (const void* data, int sizeInBytes)
         L.calibDone = e->getIntAttribute ("calibDone") != 0;
         L.calibIter = e->getIntAttribute ("calibIter");
         L.calibTrimDb = (float) e->getDoubleAttribute ("calibTrim");
+        L.crest = (float) e->getDoubleAttribute ("crest");
+        L.dynFrac = (float) e->getDoubleAttribute ("dynFrac");
+        L.highFrac = (float) e->getDoubleAttribute ("highFrac", 0.1);
+        L.corr = (float) e->getDoubleAttribute ("corr", 1.0);
+        L.noiseFloorDb = (float) e->getDoubleAttribute ("noise", -120.0);
         xml->removeChildElement (e, true);
     }
     if (xml->hasTagName (apvts.state.getType()))
@@ -692,6 +956,7 @@ void AutoMixProcessor::setStateInformation (const void* data, int sizeInBytes)
         learned = L;
     }
     learnedVersion.fetch_add (1);
+    chainDirty = true;
 }
 
 juce::AudioProcessorEditor* AutoMixProcessor::createEditor() { return new AutoMixEditor (*this); }
