@@ -73,7 +73,8 @@ struct GenreProfile
     float monoBelowHz;     // grave em mono abaixo disso
     float duckDepthDb;     // sidechain kick -> grave
     float clipAmount;      // 0..1 quanto o clipper trabalha antes do limiter
-    float tiltTarget;      // inclinacao espectral alvo (dB/oitava, 100 Hz-10 kHz)
+    float tiltTarget;      // inclinacao espectral alvo (dB/oitava, 100 Hz-10 kHz) na convencao FFT/por Hz;
+                           // a medida do plugin e por bandas de 1/6 de oitava (ruido rosa = 0), entao compara com tiltTarget + 3
     float lowpassHz;       // 0 = sem passa-baixa no master (lo-fi usa)
     // ajustes de nivel por funcao em relacao ao padrao
     float kickAdj, subAdj, vocalAdj, percAdj, melodicAdj;
@@ -96,6 +97,9 @@ inline const GenreProfile genreProfiles[(int) Genre::Count] = {
 };
 
 // generos de rap/trap: voz na frente, 808 com harmonicos, slapback na voz
+// converte o alvo para a mesma escala da medida (bandas de largura proporcional)
+inline float tiltTargetBands (const GenreProfile& g) { return g.tiltTarget + 3.0f; }
+
 inline bool isRapGenre (Genre g) { return g == Genre::Trap || g == Genre::Phonk || g == Genre::FunkBR || g == Genre::TrapExp; }
 
 // ---------------------------------------------------------- deteccao pelo nome

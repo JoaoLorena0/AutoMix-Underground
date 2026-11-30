@@ -155,7 +155,9 @@ private:
     Compressor glue;
     Envelope glueRms;
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
-    LookaheadLimiter limiter;
+    LookaheadLimiter limiter, tpLimiter;
+    std::unique_ptr<juce::dsp::Oversampling<float>> tpOs;
+    juce::AudioBuffer<float> tpBuf;
     float mClipT = 1.0f, mCeil = 0.89f;
     int masterLatency = 0;
 

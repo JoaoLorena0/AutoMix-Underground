@@ -210,8 +210,12 @@ int main()
         CHECK (nv.size() == 3 && nv[0].fn == Fn::Denoise && nv[2].fn == Fn::Air, "vocal com chiado e abafado: limpeza -> compressao -> brilho");
         auto nk = decideChain (Role::Kick, Genre::House, a);
         CHECK (nk.empty(), "kick com ataque bom no house: nada extra");
-        Analysis dark = a; dark.highFrac = 0.001f;
-        CHECK (decideMaster (Genre::LoFi, dark).empty(), "lo-fi escuro no master: nao mexe (escuro e o estilo)");
+        Analysis dark = a; dark.tilt = -4.0f;
+        CHECK (decideMaster (Genre::LoFi, dark, -2.0f).empty(), "lo-fi escuro no master: nao mexe (escuro e o estilo)");
+        Analysis trapMix = a; trapMix.tilt = -1.0f; trapMix.highFrac = 0.004f;   // caso real do beat do Joao
+        CHECK (decideMaster (Genre::TrapExp, trapMix, tiltTargetBands (genreProfiles[(int) Genre::TrapExp])).empty(),
+               "master de trap com 808 pesado e agudos ok: nao poe Fresh Air");
+        CHECK (! decideMaster (Genre::TrapExp, dark, tiltTargetBands (genreProfiles[(int) Genre::TrapExp])).empty(), "master bem escuro: poe ar");
 
         FakeParams fp (true);
         auto book = recipeBook (0.5f, -22.0f);

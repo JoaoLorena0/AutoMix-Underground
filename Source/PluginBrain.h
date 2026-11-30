@@ -112,11 +112,14 @@ inline std::vector<Need> decideChain (Role r, Genre g, const Analysis& a)
     return out;
 }
 
-inline std::vector<Need> decideMaster (Genre g, const Analysis& a)
+// tiltTarget na mesma escala da medida (bandas de 1/6 de oitava)
+inline std::vector<Need> decideMaster (Genre g, const Analysis& a, float tiltTarget)
 {
     std::vector<Need> out;
     if (! a.valid || g == Genre::LoFi) return out;
-    if (a.highFrac < 0.015f) out.push_back ({ Fn::Air, 0.3f });   // master escuro: um pouco de ar
+    // so poe ar se o master estiver bem mais escuro que o alvo do genero
+    // (fracao de agudos nao serve: com 808 pesado o grave domina a conta)
+    if (a.tilt < tiltTarget - 1.5f) out.push_back ({ Fn::Air, juce::jlimit (0.2f, 0.6f, (tiltTarget - a.tilt - 1.5f) * 0.3f + 0.2f) });
     return out;
 }
 

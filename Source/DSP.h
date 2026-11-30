@@ -260,12 +260,13 @@ inline float softClip (float x, float t)
 class LookaheadLimiter
 {
 public:
-    void prepare (double fs, int numCh, float lookaheadMs, float releaseMs)
+    // extraDelay: atraso adicional do audio (para alinhar com uma deteccao que chega atrasada)
+    void prepare (double fs, int numCh, float lookaheadMs, float releaseMs, int extraDelay = 0)
     {
         L = std::max (1, (int) std::lround (fs * lookaheadMs * 0.001));
+        D = L + std::max (0, extraDelay);
         chans = numCh;
-        delay.assign ((size_t) (numCh * L), 0.0f);
-        gwin.assign ((size_t) L, 1.0f);
+        delay.assign ((size_t) (numCh * D), 0.0f);
         dq.assign ((size_t) (L + 2), 0);
         rel = (float) std::exp (-1.0 / (0.001 * releaseMs * fs));
         reset();
@@ -273,19 +274,24 @@ public:
     void reset()
     {
         std::fill (delay.begin(), delay.end(), 0.0f);
-        std::fill (gwin.begin(), gwin.end(), 1.0f);
-        pos = 0; envRel = 1.0f; boxSum = (double) L; head = tail = 0; idx = 0;
+        pos = 0; apos = 0; envRel = 1.0f; boxSum = (double) L; head = tail = 0; idx = 0;
         boxBuf.assign ((size_t) L, 1.0f);
         minVals.assign ((size_t) (L + 2), 1.0f);
     }
     void setCeiling (float lin) { ceil = lin; }
-    int latency() const { return L; }
+    int latency() const { return D; }
 
-    // processa um frame (todas as amostras de canal ja juntas)
+    // processa um frame; o pico e medido no proprio frame
     inline void process (float* frame)
     {
         float peak = 0;
         for (int c = 0; c < chans; ++c) peak = std::max (peak, std::fabs (frame[c]));
+        processWithPeak (frame, peak);
+    }
+
+    // processa um frame usando um pico externo (ex.: true peak medido com oversampling)
+    inline void processWithPeak (float* frame, float peak)
+    {
         const float need = peak > ceil ? ceil / peak : 1.0f;
 
         // minimo deslizante (deque monotona) sobre as ultimas L+1 amostras de "need"
@@ -305,25 +311,26 @@ public:
         boxBuf[(size_t) pos] = envRel;
         float g = (float) (boxSum / (double) L);
         g = std::min (g, 1.0f);
+        pos = (pos + 1) % L;
 
         for (int c = 0; c < chans; ++c)
         {
-            float& d = delay[(size_t) (c * L + pos)];
+            float& d = delay[(size_t) (c * D + apos)];
             const float out = d * g;
             d = frame[c];
             frame[c] = out;
         }
-        pos = (pos + 1) % L;
+        apos = (apos + 1) % D;
         lastGain = g;
     }
     float lastGain = 1.0f;
 
 private:
-    int L = 64, chans = 2, pos = 0, head = 0, tail = 0;
+    int L = 64, D = 64, chans = 2, pos = 0, apos = 0, head = 0, tail = 0;
     long idx = 0;
     float rel = 0.999f, envRel = 1.0f, ceil = 0.89f;
     double boxSum = 64;
-    std::vector<float> delay, gwin, boxBuf, minVals;
+    std::vector<float> delay, boxBuf, minVals;
     std::vector<long> dq;
 };
 

@@ -92,7 +92,14 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     oversampler->initProcessing ((size_t) maxBlock);
     const int la = std::max (1, (int) std::lround (sr * 0.0015));   // 1.5 ms de lookahead
     limiter.prepare (sr * 4.0, nch, 1000.0f * (float) (la * 4) / (float) (sr * 4.0), 80.0f);
-    masterLatency = (int) std::lround (oversampler->getLatencyInSamples()) + la;
+    // estagio final de true peak: deteccao com 4x oversampling (so na deteccao) e limiter com lookahead
+    tpOs = std::make_unique<juce::dsp::Oversampling<float>> ((size_t) nch, 2,
+                    juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, true);
+    tpOs->initProcessing ((size_t) maxBlock);
+    tpBuf.setSize (nch, maxBlock, false, true, true);
+    const int tpLat = (int) std::lround (tpOs->getLatencyInSamples());
+    tpLimiter.prepare (sr, nch, 1.5f, 60.0f, tpLat);
+    masterLatency = (int) std::lround (oversampler->getLatencyInSamples()) + la + tpLimiter.latency();
 
     for (auto* b : { &hpf1, &hpf2, &cuts[0], &cuts[1], &cuts[2], &shelf, &vocalDip, &lofiLp, &vocalDetHp, &vocalDetLp, &mLow, &mHigh, &mLp })
         b->reset();
@@ -378,7 +385,7 @@ void AutoMixProcessor::updateConfig (int numCh)
     else
     {
         curTarget = gp.targetLufs;
-        const float diff = L.valid ? gp.tiltTarget - L.tiltSlope : 0.0f;
+        const float diff = L.valid ? tiltTargetBands (gp) - L.tiltSlope : 0.0f;
         mLow.lowShelf (sr, 150.0, juce::jlimit (-2.5f, 2.5f, -diff * 2.0f) * amount);
         mHigh.highShelf (sr, 6000.0, juce::jlimit (-2.5f, 2.5f, diff * 2.0f) * amount);
         if (gp.lowpassHz > 0) mLp.lowPass (sr, gp.lowpassHz); else mLp.setIdentity();
@@ -684,6 +691,26 @@ void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
     }
     oversampler->processSamplesDown (block);
 
+    // true peak: mede os picos entre amostras e segura no teto
+    tpLimiter.setCeiling (mCeil * dbToGain (-0.1f));
+    if (n <= tpBuf.getNumSamples())
+    {
+        for (int c = 0; c < nch; ++c) tpBuf.copyFrom (c, 0, buffer, c, 0, n);
+        juce::dsp::AudioBlock<float> tb (tpBuf.getArrayOfWritePointers(), (size_t) nch, (size_t) n);
+        auto upd = tpOs->processSamplesUp (tb);
+        for (int i = 0; i < n; ++i)
+        {
+            float pk = 0.0f;
+            for (int c = 0; c < nch; ++c)
+                for (int k = 0; k < 4; ++k) pk = std::max (pk, std::fabs (upd.getSample (c, i * 4 + k)));
+            float fr[2] = { L[i], stereo ? R[i] : L[i] };
+            tpLimiter.processWithPeak (fr, pk);
+            L[i] = fr[0];
+            if (stereo) R[i] = fr[1];
+        }
+        tpOs->processSamplesDown (tb);   // mantem o estado do filtro coerente
+    }
+
     for (int i = 0; i < n; ++i)
     {
         L[i] = juce::jlimit (-mCeil, mCeil, L[i]);
@@ -799,10 +826,12 @@ void AutoMixProcessor::timerCallback()
         rebuildChainNow();
 }
 
-static juce::File reportFile()
+static juce::File reportFile (const juce::String& track, bool master)
 {
+    auto nm = master ? juce::String ("MASTER") : (track.isNotEmpty() ? track : juce::String ("faixa"));
+    nm = juce::File::createLegalFileName (nm).replaceCharacter (' ', '_');
     return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-              .getChildFile ("AutoMix Underground").getChildFile ("relatorio_plugins.txt");
+              .getChildFile ("AutoMix Underground").getChildFile ("relatorio_" + nm + ".txt");
 }
 
 void AutoMixProcessor::rebuildChainNow()
@@ -816,7 +845,7 @@ void AutoMixProcessor::rebuildChainNow()
 
     std::vector<Need> needs;
     if (pExternal->load() > 0.5f)
-        needs = master ? decideMaster (g, a) : decideChain (r, g, a);
+        needs = master ? decideMaster (g, a, tiltTargetBands (genreProfiles[(int) g])) : decideChain (r, g, a);
 
     if (needs.empty())
     {
@@ -898,7 +927,7 @@ void AutoMixProcessor::rebuildChainNow()
         if (! done) report << "Nenhum plugin seu serviu para: " << fnName (need.fn) << "\n";
     }
 
-    auto rf = reportFile();
+    auto rf = reportFile (trackName(), master);
     rf.getParentDirectory().createDirectory();
     rf.replaceWithText (report);
 
@@ -944,7 +973,7 @@ juce::String AutoMixProcessor::statusText() const
     if (isMaster())
     {
         s << "Entrada medida: " << juce::String (L.inputLufs, 1) << " LUFS  |  ganho: " << juce::String (L.gainDb + L.calibTrimDb, 1) << " dB\n";
-        s << "Inclinacao espectral: " << juce::String (L.tiltSlope, 1) << " dB/oit (alvo " << juce::String (gp.tiltTarget, 1) << ")\n";
+        s << "Inclinacao espectral: " << juce::String (L.tiltSlope, 1) << " dB/oit (alvo " << juce::String (tiltTargetBands (gp), 1) << ")\n";
         s << (L.calibDone ? "Calibrado." : "Calibrando volume final... deixe tocar.");
     }
     else
