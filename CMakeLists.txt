@@ -38,6 +38,7 @@ juce_add_plugin (AutoMixUnderground
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    VST3_AUTO_MANIFEST FALSE
     VST3_CATEGORIES Fx Dynamics EQ)
 
 target_sources (AutoMixUnderground PRIVATE ${AMU_SOURCES})

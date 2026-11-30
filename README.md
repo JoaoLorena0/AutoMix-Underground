@@ -65,6 +65,13 @@ cmake --build build --config Release --target AutoMixUnderground_VST3 AutoMixTes
 
 O JUCE 8 é baixado automaticamente. O GitHub Actions compila Windows e macOS, roda os testes e valida o plugin com o pluginval (strictness 10).
 
+Compilação cruzada Linux → Windows (MinGW-w64, precisa do JUCE 7.0.12, porque o JUCE 8 não aceita MinGW):
+
+```
+cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake -DJUCE_DIR=/caminho/JUCE-7.0.12 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win --target AutoMixUnderground_VST3
+```
+
 ## Limitações
 
 - Funciona com as instâncias no mesmo processo (padrão do FL). Se você marcar o plugin como *bridged*, o sidechain e o "OUVIR" em grupo param de funcionar entre instâncias.
