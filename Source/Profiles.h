@@ -4,6 +4,7 @@
 // nao tinham referencia publicada e foram definidos por analogia com generos proximos.
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <cctype>
 #include <string>
@@ -101,6 +102,27 @@ inline const GenreProfile genreProfiles[(int) Genre::Count] = {
 inline float tiltTargetBands (const GenreProfile& g) { return g.tiltTarget + 3.0f; }
 
 inline bool isRapGenre (Genre g) { return g == Genre::Trap || g == Genre::Phonk || g == Genre::FunkBR || g == Genre::TrapExp; }
+
+// Curva-alvo do espectro da mix (bandas de 1/6 de oitava, ruido rosa = 0), relativa.
+// Aproximacao: inclinacao do genero + realce de sub nos generos de grave + leve vale na "lama".
+inline float targetCurveDb (Genre g, float f)
+{
+    const auto& gp = genreProfiles[(int) g];
+    const float oct = std::log2 (f / 1000.0f);
+    float t = tiltTargetBands (gp) * oct;
+    auto below = [f] (float fc, float width) { const float x = std::log2 (fc / f) / width; return x <= -0.5f ? 0.0f : (x >= 0.5f ? 1.0f : x + 0.5f); };
+    auto above = [f] (float fc, float width) { const float x = std::log2 (f / fc) / width; return x <= -0.5f ? 0.0f : (x >= 0.5f ? 1.0f : x + 0.5f); };
+    if (isRapGenre (g))                                         t += 3.0f * below (75.0f, 1.0f);   // 808 na frente
+    else if (g == Genre::LoFi)                                  t += 1.0f * below (90.0f, 1.0f) - 3.0f * above (7000.0f, 1.0f);
+    else if (g != Genre::Streaming)                             t += 2.0f * below (90.0f, 1.0f);   // kick/baixo de club
+    const float mud = std::log2 (f / 320.0f);
+    t -= 1.0f * std::exp (-mud * mud * 4.0f);                   // vale leve em ~320 Hz
+    if (isRapGenre (g)) { const float pr = std::log2 (f / 3000.0f); t += 0.8f * std::exp (-pr * pr * 3.0f); }   // presenca da voz
+    return t;
+}
+
+// centros do EQ de referencia do master
+inline constexpr float masterEqFreqs[9] = { 40.0f, 80.0f, 160.0f, 315.0f, 630.0f, 1250.0f, 2500.0f, 5000.0f, 10000.0f };
 
 // ---------------------------------------------------------- deteccao pelo nome
 inline Role roleFromName (const std::string& nameIn)

@@ -410,6 +410,67 @@ private:
 };
 
 
+
+// ------------------------------------------------------------------ Multibanda automatico (master)
+// 3 bandas (Linkwitz-Riley). Cada banda tem limiar automatico: compara o nivel curto
+// com a propria media longa (~3 s), entao so segura o que sobe acima do "normal" da banda.
+class MultibandAuto
+{
+public:
+    struct Band { float ratio = 1, offsetDb = 3, atkMs = 10, relMs = 100; };
+
+    void prepare (double fs) { sr = fs; for (auto& b : st) b = {}; x1.reset(); x2.reset(); ap.reset(); setSplits (120.0f, 2500.0f); }
+    void setSplits (float f1, float f2) { x1.setup (sr, f1); x2.setup (sr, f2); ap.setup (sr, f2); }
+    void setBand (int i, Band b)
+    {
+        bands[i] = b;
+        auto& s = st[i];
+        s.aDet = (float) std::exp (-1.0 / (0.010 * sr));
+        s.aLong = (float) std::exp (-1.0 / (3.0 * sr));
+        s.aAtk = (float) std::exp (-1.0 / (0.001 * b.atkMs * sr));
+        s.aRel = (float) std::exp (-1.0 / (0.001 * b.relMs * sr));
+    }
+    float grDb[3] {};
+
+    inline void process (float& l, float& r, bool stereo)
+    {
+        float lo[2], mid[2], hi[2], rest[2];
+        const float in[2] = { l, r };
+        const int nch = stereo ? 2 : 1;
+        for (int c = 0; c < nch; ++c)
+        {
+            x1.split (in[c], c, lo[c], rest[c]);
+            x2.split (rest[c], c, mid[c], hi[c]);
+            // compensa a fase do corte de cima na banda grave
+            float a, b; ap.split (lo[c], c, a, b); lo[c] = a + b;
+        }
+        if (! stereo) { lo[1] = lo[0]; mid[1] = mid[0]; hi[1] = hi[0]; }
+        float* bandsPtr[3] = { lo, mid, hi };
+        for (int i = 0; i < 3; ++i)
+        {
+            auto& s = st[i];
+            const float e = 0.5f * (bandsPtr[i][0] * bandsPtr[i][0] + bandsPtr[i][1] * bandsPtr[i][1]);
+            s.det = s.aDet * s.det + (1 - s.aDet) * e;
+            s.lng = s.aLong * s.lng + (1 - s.aLong) * e;
+            const float over = 10.0f * std::log10 ((s.det + 1e-12f) / (s.lng + 1e-12f)) - bands[i].offsetDb;
+            const float target = over > 0 ? over * (1.0f - 1.0f / std::max (1.0f, bands[i].ratio)) : 0.0f;
+            s.gr = target > s.gr ? s.aAtk * s.gr + (1 - s.aAtk) * target : s.aRel * s.gr + (1 - s.aRel) * target;
+            grDb[i] = s.gr;
+            const float g = dbToGain (-s.gr);
+            bandsPtr[i][0] *= g; bandsPtr[i][1] *= g;
+        }
+        l = lo[0] + mid[0] + hi[0];
+        r = lo[1] + mid[1] + hi[1];
+    }
+
+private:
+    struct State { float det = 0, lng = 0, gr = 0, aDet = 0.99f, aLong = 0.9999f, aAtk = 0.99f, aRel = 0.999f; };
+    double sr = 48000;
+    Band bands[3];
+    State st[3];
+    LR4 x1, x2, ap;
+};
+
 // ------------------------------------------------------------------ EQ inteligente (estilo soothe)
 // STFT com overlap-add. A cada quadro compara cada faixa de frequencia com a media do
 // espectro em volta (1/3 de oitava) e corta so o que salta acima dela: ressonancias e

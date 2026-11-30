@@ -110,6 +110,11 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     cfgKey = -1;
     scratch.setSize (2, maxBlock, false, true, true);
     tamer.prepare (sr, nch);
+    mTamer.prepare (sr, nch);
+    mband.prepare (sr);
+    mSubSplit.reset(); mHarmEnv = 0.0f;
+    for (auto& b : mEq) b.reset();
+    for (auto* b : { &mSideHi, &mHarmHp1, &mHarmHp2 }) b->reset();
     for (auto& d : dly) d.assign ((size_t) (sr * 0.6) + 8, 0.0f);
     harmEnv = 0.0f;
     harmRel = (float) std::exp (-1.0 / (0.3 * sr));
@@ -269,6 +274,33 @@ void AutoMixProcessor::finishLearn()
             L.tiltSlope = (float) ((n * sxy - sx * sy) / (n * sxx - sx * sx));
     }
 
+    // EQ de referencia (master): compara o espectro medido com a curva-alvo do genero
+    if (master)
+    {
+        double sm = 0, st = 0; int cnt = 0;
+        for (int k = 0; k < SpectrumLearner::numBands; ++k)
+        {
+            const float f = SpectrumLearner::bandFreq (k);
+            if (f < 100.0f || f > 10000.0f || db[(size_t) k] < -140.0f) continue;
+            sm += db[(size_t) k]; st += targetCurveDb (g, f); ++cnt;
+        }
+        if (cnt > 4)
+        {
+            const float offM = (float) (sm / cnt), offT = (float) (st / cnt);
+            for (int b = 0; b < 9; ++b)
+            {
+                float acc = 0; int nb = 0;
+                for (int k = 0; k < SpectrumLearner::numBands; ++k)
+                {
+                    const float f = SpectrumLearner::bandFreq (k);
+                    if (db[(size_t) k] < -140.0f || std::abs (std::log2 (f / masterEqFreqs[b])) > 0.5f) continue;
+                    acc += (targetCurveDb (g, f) - offT) - (db[(size_t) k] - offM); ++nb;
+                }
+                L.eqGain[b] = nb > 0 ? juce::jlimit (-4.0f, 4.0f, 0.7f * acc / (float) nb) : 0.0f;
+            }
+        }
+    }
+
     // Ressonancias: bandas que saltam mais de 3.5 dB acima da media de 1 oitava ao redor
     if (! master)
     {
@@ -392,9 +424,33 @@ void AutoMixProcessor::updateConfig (int numCh)
     {
         tameDepth = 0.0f;
         curTarget = gp.targetLufs;
-        const float diff = L.valid ? tiltTargetBands (gp) - L.tiltSlope : 0.0f;
-        mLow.lowShelf (sr, 150.0, juce::jlimit (-2.5f, 2.5f, -diff * 2.0f) * amount);
-        mHigh.highShelf (sr, 6000.0, juce::jlimit (-2.5f, 2.5f, diff * 2.0f) * amount);
+        // EQ de referencia (substitui a correcao simples de inclinacao)
+        mLow.setIdentity(); mHigh.setIdentity();
+        for (int b = 0; b < 9; ++b)
+        {
+            const float gdb = L.valid ? L.eqGain[b] * amount : 0.0f;
+            if (std::abs (gdb) < 0.05f) mEq[b].setIdentity();
+            else mEq[b].peak (sr, masterEqFreqs[b], 1.1, gdb);
+        }
+        // multibanda: sub firme, medios suaves, agudos domados
+        mband.setBand (0, { 1.0f + 1.5f * amount, 2.0f, 25.0f, 160.0f });
+        mband.setBand (1, { 1.0f + 0.6f * amount, 3.0f, 15.0f, 120.0f });
+        mband.setBand (2, { 1.0f + 1.2f * amount, 2.0f, 3.0f, 70.0f });
+        // harmonicos do sub so a partir da banda grave da mix (sub continua limpo)
+        mSubSplit.setup (sr, 120.0);
+        mHarmHp1.highPass (sr, 150.0, 0.5412); mHarmHp2.highPass (sr, 150.0, 1.3066);
+        float hb = 0.0f;
+        if (g == Genre::TrapExp) hb = 0.3f; else if (g == Genre::Trap) hb = 0.25f;
+        else if (g == Genre::Phonk) hb = 0.4f; else if (g == Genre::FunkBR) hb = 0.35f;
+        mHarmAmt = hb * amount;
+        // agudos do lado: abre se a mix estiver estreita, fecha se estiver larga demais
+        float sideDb = 0.0f;
+        if (L.valid) sideDb = L.corr > 0.85f ? 2.0f : (L.corr < 0.2f ? -2.0f : 0.0f);
+        mSideHi.highShelf (sr, 4000.0, sideDb * amount);
+        // EQ inteligente no master: so os agudos asperos, leve
+        mTameDepth = (g == Genre::LoFi ? 0.15f : 0.3f) * amount;
+        mTamer.setRange (2500.0f, 14000.0f);
+        mTamer.setDepth (mTameDepth);
         if (gp.lowpassHz > 0) mLp.lowPass (sr, gp.lowpassHz); else mLp.setIdentity();
         mMono.setup (sr, gp.monoBelowHz);
         glue.set (gp.targetLufs + 1.5f, 1.0f + 1.0f * amount, 30.0f, 200.0f, 6.0f);
@@ -458,7 +514,8 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     updateConfig (numCh);
 
-    const int wantLatency = (master ? masterLatency : 0) + chainLatency.load() + (internalTamerActive() ? tamer.latency() : 0);
+    const int wantLatency = (master ? masterLatency : 0) + chainLatency.load() + (internalTamerActive() ? tamer.latency() : 0)
+                          + (masterTamerActive() ? mTamer.latency() : 0);
     if (getLatencySamples() != wantLatency) setLatencySamples (wantLatency);
 
     if (amLearning)
@@ -674,15 +731,32 @@ void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
         float l = L[i] * smoothGain;
         float r = stereo ? R[i] * smoothGain : l;
 
-        l = mLp.process (mHigh.process (mLow.process (l, 0), 0), 0);
-        if (stereo) r = mLp.process (mHigh.process (mLow.process (r, 1), 1), 1);
+        for (int b = 0; b < 9; ++b) { l = mEq[b].process (l, 0); if (stereo) r = mEq[b].process (r, 1); }
+        l = mLp.process (l, 0);
+        if (stereo) r = mLp.process (r, 1);
         else r = l;
+
+        // harmonicos do 808 a partir da banda grave (mono)
+        if (mHarmAmt > 0.0f)
+        {
+            float lo, hi;
+            mSubSplit.split (0.5f * (l + r), 0, lo, hi);
+            mHarmEnv = std::max (std::fabs (lo), mHarmEnv * harmRel);
+            const float ref = std::max (mHarmEnv, 1.0e-4f);
+            const float sat = std::tanh (3.0f * lo / ref) / std::tanh (3.0f) * ref;
+            const float h = 2.2f * mHarmAmt * mHarmHp2.process (mHarmHp1.process (sat, 0), 0);
+            l += h; r += h;
+        }
+
+        mband.process (l, r, stereo);
 
         if (stereo)
         {
-            const float m = 0.5f * (l + r), sd = 0.5f * (l - r);
+            const float m = 0.5f * (l + r);
+            float sd = 0.5f * (l - r);
             float slo, shi; mMono.split (sd, 0, slo, shi);
-            l = m + shi; r = m - shi;
+            sd = mSideHi.process (shi, 0);
+            l = m + sd; r = m - sd;
         }
 
         const float rms = std::sqrt (std::max (0.0f, glueRms.process (0.5f * (l * l + r * r))));
@@ -690,6 +764,9 @@ void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
         L[i] = l * cg;
         if (stereo) R[i] = r * cg;
     }
+
+    if (masterTamerActive()) { mTamer.process (L, R, n); dispTame = mTamer.lastReductionDb; }
+    else dispTame = 0.0f;
 
     runChain (buffer);
 
@@ -750,14 +827,14 @@ void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
                     slope = juce::jlimit (0.25f, 1.0f, ((float) out - prevCalibOut) / (learned.calibTrimDb - prevCalibTrim));
                 prevCalibTrim = learned.calibTrimDb;
                 prevCalibOut = (float) out;
-                learned.calibTrimDb = juce::jlimit (-12.0f, 12.0f, learned.calibTrimDb + juce::jlimit (-8.0f, 8.0f, delta / slope));
-                if (++learned.calibIter >= 6) learned.calibDone = true;
+                learned.calibTrimDb = juce::jlimit (-12.0f, 20.0f, learned.calibTrimDb + juce::jlimit (-8.0f, 8.0f, delta / slope));
+                if (++learned.calibIter >= 8) learned.calibDone = true;
             }
         }
         meterOut.resetIntegrated();
     }
 
-    dispGr = glue.lastGr - gainToDb (minG);
+    dispGr = glue.lastGr - gainToDb (minG) + std::max ({ mband.grDb[0], mband.grDb[1], mband.grDb[2] });
     dispDuck = 0.0f;
     dispShort = (float) meterOut.shortTermLufs();
     if (++dispCounter % 20 == 0) dispIntegrated = (float) meterOut.integratedLufs();
@@ -770,6 +847,11 @@ Analysis AutoMixProcessor::analysisFrom (const Learned& L)
     a.valid = L.valid; a.lufs = L.inputLufs; a.crest = L.crest; a.dynFrac = L.dynFrac; a.tilt = L.tiltSlope;
     a.highFrac = L.highFrac; a.corr = L.corr; a.noiseFloorDb = L.noiseFloorDb;
     return a;
+}
+
+bool AutoMixProcessor::masterTamerActive() const
+{
+    return isMaster() && pSmartEq->load() > 0.5f && mTameDepth > 0.0f;
 }
 
 bool AutoMixProcessor::internalTamerActive() const
@@ -1000,7 +1082,12 @@ juce::String AutoMixProcessor::statusText() const
     if (isMaster())
     {
         s << "Entrada medida: " << juce::String (L.inputLufs, 1) << " LUFS  |  ganho: " << juce::String (L.gainDb + L.calibTrimDb, 1) << " dB\n";
-        s << "Inclinacao espectral: " << juce::String (L.tiltSlope, 1) << " dB/oit (alvo " << juce::String (tiltTargetBands (gp), 1) << ")\n";
+        s << "EQ de referencia: ";
+        for (int b = 0; b < 9; ++b)
+            if (std::abs (L.eqGain[b] * amount) >= 0.5f)
+                s << (masterEqFreqs[b] >= 1000.0f ? juce::String (masterEqFreqs[b] / 1000.0f, 1) + "k" : juce::String ((int) masterEqFreqs[b]))
+                  << (L.eqGain[b] > 0 ? " +" : " ") << juce::String (L.eqGain[b] * amount, 1) << "  ";
+        s << "\nMultibanda: sub " << juce::String (mband.grDb[0], 1) << " | med " << juce::String (mband.grDb[1], 1) << " | agudo " << juce::String (mband.grDb[2], 1) << " dB\n";
         s << (L.calibDone ? "Calibrado." : "Calibrando volume final... deixe tocar.");
     }
     else
@@ -1050,6 +1137,7 @@ void AutoMixProcessor::getStateInformation (juce::MemoryBlock& destData)
     e->setAttribute ("corr", L.corr);
     e->setAttribute ("noise", L.noiseFloorDb);
     e->setAttribute ("harm", L.harmRatioDb);
+    for (int b = 0; b < 9; ++b) e->setAttribute ("eq" + juce::String (b), L.eqGain[b]);
     copyXmlToBinary (*xml, destData);
 }
 
@@ -1081,6 +1169,7 @@ void AutoMixProcessor::setStateInformation (const void* data, int sizeInBytes)
         L.corr = (float) e->getDoubleAttribute ("corr", 1.0);
         L.noiseFloorDb = (float) e->getDoubleAttribute ("noise", -120.0);
         L.harmRatioDb = (float) e->getDoubleAttribute ("harm", -10.0);
+        for (int b = 0; b < 9; ++b) L.eqGain[b] = (float) e->getDoubleAttribute ("eq" + juce::String (b));
         xml->removeChildElement (e, true);
     }
     if (xml->hasTagName (apvts.state.getType()))

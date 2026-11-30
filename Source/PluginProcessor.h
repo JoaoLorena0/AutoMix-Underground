@@ -27,6 +27,7 @@ struct Learned
     // medidas para o cerebro escolher plugins
     float crest = 0.0f, dynFrac = 0.0f, highFrac = 0.0f, corr = 1.0f, noiseFloorDb = -120.0f;
     float harmRatioDb = -10.0f;    // energia 150-1500 Hz vs abaixo de 100 Hz (808 puro = bem negativo)
+    float eqGain[9] {};            // EQ de referencia do master (dB por banda)
 };
 
 // plugins do usuario carregados dentro do AutoMix
@@ -152,7 +153,12 @@ private:
     double hostBpm = 0.0;
 
     // cadeia do master
-    Biquad mLow, mHigh, mLp;
+    Biquad mLow, mHigh, mLp, mEq[9], mSideHi, mHarmHp1, mHarmHp2;
+    LR4 mSubSplit;
+    MultibandAuto mband;
+    SpectralTamer mTamer;
+    float mHarmAmt = 0.0f, mHarmEnv = 0.0f, mTameDepth = 0.0f;
+    bool masterTamerActive() const;
     LR4 mMono;
     Compressor glue;
     Envelope glueRms;

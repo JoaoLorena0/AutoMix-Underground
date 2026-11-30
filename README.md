@@ -12,7 +12,23 @@ A interface tem estilo PS1, com o **Grave**: um sapinho DJ low poly que dorme, o
 2. Copie a pasta `AutoMix Underground.vst3` para `C:\Program Files\Common Files\VST3\`.
 3. No FL: **Options > Manage plugins > Find more plugins**. O plugin aparece em *Effects*.
 
-## Como usar
+## Jeito rápido: só no Master
+
+1. Coloque o AutoMix **só no Master** e clique em **MASTER** na telinha.
+2. Escolha o gênero (ex.: **RAP/TRAP EXP**).
+3. Dê play, aperte **OUVIR**, deixe tocar a parte mais cheia e aperte **PARAR**. Deixe tocar mais uns 40 segundos para ele calibrar.
+
+O que ele faz olhando a mix inteira:
+- **EQ de referência:** compara o espectro do seu som com a curva-alvo do gênero e corrige a diferença em 9 bandas (até ±4 dB). Cada música recebe um EQ diferente.
+- **Multibanda automático:** sub firme, médios suaves, agudos domados. Cada banda só segura o que passa do próprio nível normal.
+- **Harmônicos do 808** gerados só a partir da banda grave, para o grave aparecer no celular sem sujar o sub.
+- **EQ inteligente** leve nos agudos ásperos (2,5–14 kHz).
+- **Estéreo:** grave em mono e agudos abertos se a mix estiver estreita (ou fechados se estiver larga demais).
+- Cola, clipper, limiter, true peak e volume final do gênero.
+
+Limite: no Master o plugin só recebe a mix somada. Ele não abaixa só o hat nem sobe só a voz. Para isso, use também o AutoMix nos canais (abaixo).
+
+## Como usar (completo, em cada canal)
 
 1. Coloque uma instância do AutoMix em **cada canal** do mixer (kick, 808, vocal, hats...) e uma instância no **Master**, com o modo **MASTER**.
 2. No Master, escolha o **gênero**. Os canais em "SEGUE MASTER" usam o mesmo gênero.

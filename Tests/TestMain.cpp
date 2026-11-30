@@ -281,7 +281,7 @@ int main()
     juce::MidiBuffer midi;
     bool finite = true;
     double maxTp = 0;
-    const double learnEnd = 12.0, calibEnd = 72.0, totalEnd = 90.0;
+    const double learnEnd = 12.0, calibEnd = 90.0, totalEnd = 108.0;
     bool learnStopped = false;
     master.toggleGlobalLearn();     // liga o aprendizado em todas as instancias
     CHECK (SharedBus::get().learning.load() == 1, "aprendizado global ligado (%d instancias)", master.instanceCount());
@@ -401,7 +401,7 @@ int main()
         const double integ = masterMeter.integratedLufs();
         const double tp = 20.0 * std::log10 (maxTp + 1e-12);
         auto L = master.learnedCopy();
-        CHECK (std::fabs (integ - (-8.6)) < 1.0, "loudness integrada %.2f LUFS (alvo Techno -8.6) [%d passos de calibracao]", integ, L.calibIter);
+        CHECK (std::fabs (integ - (-8.6)) < 1.0, "loudness integrada %.2f LUFS (alvo Techno -8.6) [%d passos de calibracao, ganho %.1f + %.1f dB]", integ, L.calibIter, L.gainDb, L.calibTrimDb);
         CHECK (tp <= -0.8, "true peak %.2f dBTP (teto -1.0)", tp);
         CHECK (master.getLatencySamples() > 0, "latencia reportada ao host: %d amostras", master.getLatencySamples());
     }
@@ -499,6 +499,75 @@ int main()
         CHECK (after - before > 12.0, "808: harmonicos audiveis no celular (+%.1f dB em 200-1500 Hz em relacao ao sub)", after - before);
         CHECK (after < -3.0, "808: o sub continua dominando (harmonicos %.1f dB abaixo do sub)", -after);
         CHECK (finiteBuf (b), "808: audio valido");
+    }
+
+
+    std::printf ("\n[so no master: Rap / Trap Experimental]\n");
+    {
+        // mix crua (sem AutoMix nos canais), com agudos de mais e sub de menos
+        AutoMixProcessor mp;
+        setChoice (mp, "mode", 1);
+        setChoice (mp, "genre", (int) Genre::TrapExp);
+        mp.setPlayConfigDetails (2, 2, FS, BLOCK);
+        mp.prepareToPlay (FS, BLOCK);
+        Synth sy;
+        juce::AudioBuffer<float> b (2, BLOCK);
+        SpectrumLearner sIn, sOut; sIn.prepare (FS); sOut.prepare (FS);
+        std::vector<float> fb ((size_t) SpectrumLearner::size * 2);
+        juce::dsp::FFT f (SpectrumLearner::order);
+        LoudnessMeter lm; lm.prepare (FS); lm.setCollect (true);
+        juce::dsp::Oversampling<float> os (2, 2, juce::dsp::Oversampling<float>::filterHalfBandFIREquiripple, true, false);
+        os.initProcessing (BLOCK);
+        juce::AudioBuffer<float> tb (2, BLOCK);
+        double tp = 0;
+        Biquad tiltHi; tiltHi.highShelf (FS, 3000.0, 6.0);     // mix brilhante demais
+        auto runM = [&] (double secs, bool measure)
+        {
+            for (int k = 0; k < (int) (secs * FS / BLOCK); ++k)
+            {
+                const double t0 = k * (double) BLOCK / FS;
+                for (int i = 0; i < BLOCK; ++i)
+                {
+                    const double tt = t0 + i / FS;
+                    float bl, br, pl, pr; sy.bass (bl, br); sy.pad (pl, pr);
+                    const float m = 0.6f * sy.kick (tt) + 0.5f * bl + sy.hats (tt) + sy.vocal (tt) + pl;
+                    const float x = tiltHi.process (m, 0) * 0.5f;
+                    b.setSample (0, i, x); b.setSample (1, i, tiltHi.process (m + 0.5f * (br - bl) + (pr - pl), 1) * 0.5f);
+                    if (measure && sIn.push (x)) { sIn.takeFrame (fb.data()); f.performFrequencyOnlyForwardTransform (fb.data(), true); sIn.accumulate (fb.data()); }
+                }
+                mp.processBlock (b, midi);
+                if (measure)
+                {
+                    for (int i = 0; i < BLOCK; ++i)
+                    {
+                        lm.push (b.getSample (0, i), b.getSample (1, i), true);
+                        if (sOut.push (b.getSample (0, i))) { sOut.takeFrame (fb.data()); f.performFrequencyOnlyForwardTransform (fb.data(), true); sOut.accumulate (fb.data()); }
+                    }
+                    tb.makeCopyOf (b, true);
+                    juce::dsp::AudioBlock<float> blk (tb);
+                    auto up = os.processSamplesUp (blk);
+                    for (size_t c = 0; c < 2; ++c) for (size_t j = 0; j < up.getNumSamples(); ++j) tp = std::max (tp, (double) std::fabs (up.getSample ((int) c, (int) j)));
+                }
+            }
+        };
+        mp.toggleGlobalLearn(); runM (12.0, false); mp.toggleGlobalLearn(); runM (45.0, false); runM (12.0, true);
+
+        auto err = [&] (const SpectrumLearner& sl)
+        {
+            std::array<float, SpectrumLearner::numBands> d {}; sl.bandsDb (d);
+            double sm = 0, st = 0; int c = 0;
+            for (int k = 0; k < SpectrumLearner::numBands; ++k) { const float fq = SpectrumLearner::bandFreq (k); if (fq < 100 || fq > 10000 || d[(size_t) k] < -140) continue; sm += d[(size_t) k]; st += targetCurveDb (Genre::TrapExp, fq); ++c; }
+            double e = 0; int n = 0;
+            for (int k = 0; k < SpectrumLearner::numBands; ++k) { const float fq = SpectrumLearner::bandFreq (k); if (fq < 60 || fq > 12000 || d[(size_t) k] < -140) continue; const double dv = (d[(size_t) k] - sm / c) - (targetCurveDb (Genre::TrapExp, fq) - st / c); e += dv * dv; ++n; }
+            return std::sqrt (e / n);
+        };
+        const double eIn = err (sIn), eOut = err (sOut);
+        auto L = mp.learnedCopy();
+        std::printf ("         EQ aplicado:"); for (int i = 0; i < 9; ++i) std::printf (" %.0fHz %+.1f", masterEqFreqs[i], L.eqGain[i]); std::printf ("\n");
+        CHECK (eOut < eIn - 1.0, "espectro mais perto do alvo do genero (erro %.1f dB -> %.1f dB)", eIn, eOut);
+        CHECK (std::fabs (lm.integratedLufs() - (-8.0)) < 1.0, "loudness %.2f LUFS (alvo -8.0)", lm.integratedLufs());
+        CHECK (20 * std::log10 (tp) <= -0.8, "true peak %.2f dBTP", 20 * std::log10 (tp));
+        CHECK (finiteBuf (b), "audio valido");
     }
 
     std::printf ("\n[cadeia de plugins externos]\n");
