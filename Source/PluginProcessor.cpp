@@ -26,6 +26,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoMixProcessor::createLayo
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "active", 1 }, "Processamento ativo", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "external", 1 }, "Usar meus plugins", true));
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "smarteq", 1 }, "EQ inteligente", true));
     return l;
 }
 
@@ -41,6 +42,7 @@ AutoMixProcessor::AutoMixProcessor()
     pTrim   = apvts.getRawParameterValue ("trim");
     pActive = apvts.getRawParameterValue ("active");
     pExternal = apvts.getRawParameterValue ("external");
+    pSmartEq = apvts.getRawParameterValue ("smarteq");
     slotIndex = SharedBus::get().acquire();
     startTimer (300);
 }
@@ -107,6 +109,7 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     smoothGain = 1.0f; smoothPost = 1.0f; kickPeak = 0.0f; vocalPeakDb = -100.0f; curDipDb = 0.0f;
     cfgKey = -1;
     scratch.setSize (2, maxBlock, false, true, true);
+    tamer.prepare (sr, nch);
     for (auto& d : dly) d.assign ((size_t) (sr * 0.6) + 8, 0.0f);
     harmEnv = 0.0f;
     harmRel = (float) std::exp (-1.0 / (0.3 * sr));
@@ -378,12 +381,16 @@ void AutoMixProcessor::updateConfig (int numCh)
         }
         if (rap && r == Role::Vocal && rp.hpfHz < 100.0f) { hpf1.highPass (sr, 100.0, 0.5412); hpf2.highPass (sr, 100.0, 1.3066); }
 
+        tameDepth = tameDepthFor (r, g) * amount;
+        { float lo, hi; tameRangeFor (r, lo, hi); tamer.setRange (lo, hi); tamer.setDepth (tameDepth); }
+
         const bool transient = (r == Role::Kick || r == Role::Snare || r == Role::Perc || r == Role::Hats);
         const float thr = target + (transient ? 9.0f : 5.0f);
         comp.set (thr, 1.0f + (rp.compRatio - 1.0f) * amount, rp.compAttackMs, rp.compReleaseMs);
     }
     else
     {
+        tameDepth = 0.0f;
         curTarget = gp.targetLufs;
         const float diff = L.valid ? tiltTargetBands (gp) - L.tiltSlope : 0.0f;
         mLow.lowShelf (sr, 150.0, juce::jlimit (-2.5f, 2.5f, -diff * 2.0f) * amount);
@@ -442,16 +449,17 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // se instrumento/genero/modo/aprendizado mudarem, a cadeia de plugins e refeita
     {
         const bool ext = pExternal->load() > 0.5f;
+        const bool seq = pSmartEq->load() > 0.5f;
         const juce::int64 ck = (master ? 1 : 0) | ((juce::int64) r << 1) | ((juce::int64) g << 6) | ((juce::int64) (ext ? 1 : 0) << 11)
-                             | ((juce::int64) (unsigned) learnedVersion.load() << 12);
+                             | ((juce::int64) (seq ? 1 : 0) << 12) | ((juce::int64) (unsigned) learnedVersion.load() << 13);
         if (ck != chainKey) { chainKey = ck; chainDirty = true; }
     }
     if (wantMeterReset.exchange (false)) meterOut.resetIntegrated();
 
-    const int wantLatency = (master ? masterLatency : 0) + chainLatency.load();
-    if (getLatencySamples() != wantLatency) setLatencySamples (wantLatency);
-
     updateConfig (numCh);
+
+    const int wantLatency = (master ? masterLatency : 0) + chainLatency.load() + (internalTamerActive() ? tamer.latency() : 0);
+    if (getLatencySamples() != wantLatency) setLatencySamples (wantLatency);
 
     if (amLearning)
     {
@@ -596,6 +604,14 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
         L[i] = l;
         if (stereo) R[i] = r;
     }
+
+    // EQ inteligente interno (quando o soothe2 nao esta na cadeia)
+    if (internalTamerActive())
+    {
+        tamer.process (L, R, n);
+        dispTame = tamer.lastReductionDb;
+    }
+    else dispTame = 0.0f;
 
     // plugins do usuario (depois da cadeia interna, antes do volume final)
     runChain (buffer);
@@ -756,6 +772,12 @@ Analysis AutoMixProcessor::analysisFrom (const Learned& L)
     return a;
 }
 
+bool AutoMixProcessor::internalTamerActive() const
+{
+    return ! isMaster() && pSmartEq->load() > 0.5f && tameDepth > 0.0f
+           && ! (chainHasTamer.load() && pExternal->load() > 0.5f && ! chainFailed.load());
+}
+
 void AutoMixProcessor::runChain (juce::AudioBuffer<float>& buffer)
 {
     if (pExternal->load() < 0.5f || chainFailed.load()) return;
@@ -792,6 +814,10 @@ void AutoMixProcessor::runChain (juce::AudioBuffer<float>& buffer)
 void AutoMixProcessor::installChain (std::unique_ptr<HostedChain> c)
 {
     const int lat = c != nullptr ? c->latency : 0;
+    bool hasTamer = false;
+    if (c != nullptr)
+        for (auto& lb : c->labels) if (lb.contains (fnName (Fn::Tame))) hasTamer = true;
+    chainHasTamer = hasTamer;
     {
         const juce::SpinLock::ScopedLockType sl (chainLock);
         std::swap (chain, c);
@@ -845,7 +871,8 @@ void AutoMixProcessor::rebuildChainNow()
 
     std::vector<Need> needs;
     if (pExternal->load() > 0.5f)
-        needs = master ? decideMaster (g, a, tiltTargetBands (genreProfiles[(int) g])) : decideChain (r, g, a);
+        needs = master ? decideMaster (g, a, tiltTargetBands (genreProfiles[(int) g]))
+                       : decideChain (r, g, a, pSmartEq->load() > 0.5f ? tameDepthFor (r, g) : 0.0f);
 
     if (needs.empty())
     {
@@ -988,6 +1015,9 @@ juce::String AutoMixProcessor::statusText() const
         }
         s << (L.calibDone ? "Calibrado." : "Calibrando volume final... deixe tocar.");
     }
+    if (! isMaster() && pSmartEq->load() > 0.5f && tameDepth > 0.0f)
+        s << "\nEQ inteligente: " << (internalTamerActive() ? juce::String ("interno, corte medio ") + juce::String (dispTame.load(), 1) + " dB"
+                                                             : juce::String ("soothe2"));
     const auto ci = chainInfo();
     if (ci.isNotEmpty()) s << "\n" << ci;
     return s;

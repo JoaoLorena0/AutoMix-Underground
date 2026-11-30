@@ -85,6 +85,8 @@ public:
     float gainReductionDb() const { return dispGr.load(); }
     float duckDb() const { return dispDuck.load(); }
     float outPeak() const { return dispPeak.load(); }
+    float tameDb() const { return dispTame.load(); }
+    bool internalTamerActive() const;
     juce::String trackName() const;
     Learned learnedCopy() const;
     juce::String statusText() const;
@@ -156,6 +158,10 @@ private:
     Envelope glueRms;
     std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
     LookaheadLimiter limiter, tpLimiter;
+    SpectralTamer tamer;
+    float tameDepth = 0.0f;
+    std::atomic<bool> chainHasTamer { false };
+    std::atomic<float> dispTame { 0.0f };
     std::unique_ptr<juce::dsp::Oversampling<float>> tpOs;
     juce::AudioBuffer<float> tpBuf;
     float mClipT = 1.0f, mCeil = 0.89f;
@@ -181,6 +187,7 @@ private:
     std::atomic<float>* pTrim = nullptr;
     std::atomic<float>* pActive = nullptr;
     std::atomic<float>* pExternal = nullptr;
+    std::atomic<float>* pSmartEq = nullptr;
 
     std::unique_ptr<HostedChain> chain;
     juce::SpinLock chainLock;

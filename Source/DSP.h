@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#include <memory>
+#include <juce_dsp/juce_dsp.h>
 
 namespace amu
 {
@@ -405,6 +407,134 @@ private:
     int fill = 0;
     std::vector<float> fifo, window;
     std::vector<int> binBand;
+};
+
+
+// ------------------------------------------------------------------ EQ inteligente (estilo soothe)
+// STFT com overlap-add. A cada quadro compara cada faixa de frequencia com a media do
+// espectro em volta (1/3 de oitava) e corta so o que salta acima dela: ressonancias e
+// agudos asperos, so na hora em que aparecem. Os ganhos sao iguais nos dois canais
+// (nao mexe na imagem estereo). Latencia = N amostras.
+class SpectralTamer
+{
+public:
+    static constexpr int order = 10, N = 1 << order, hop = N / 4, bins = N / 2 + 1;
+
+    void prepare (double fs, int numCh)
+    {
+        sr = fs; chans = std::max (1, std::min (2, numCh));
+        fft = std::make_unique<juce::dsp::FFT> (order);
+        win.resize ((size_t) N);
+        for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * (float) kPi * (float) i / (float) N);
+        for (int c = 0; c < 2; ++c)
+        {
+            in[c].assign ((size_t) N, 0.0f);
+            out[c].assign ((size_t) (2 * N), 0.0f);
+            buf[c].assign ((size_t) (2 * N), 0.0f);
+        }
+        logm.assign ((size_t) bins, 0.0f); pre.assign ((size_t) bins + 1, 0.0); pw.assign ((size_t) bins, 0.0f);
+        pwA = (float) std::exp (-(hop / fs) / 0.05);
+        gain.assign ((size_t) bins, 1.0f);
+        inPos = 0; outPos = 0; count = 0;
+        const double hopSec = hop / fs;
+        atk = (float) std::exp (-hopSec / 0.004);
+        rel = (float) std::exp (-hopSec / 0.08);
+        setRange (200.0f, 12000.0f);
+    }
+
+    void setRange (float lo, float hi)
+    {
+        kLo = std::max (1, (int) (lo * N / sr));
+        kHi = std::min (bins - 2, (int) (hi * N / sr));
+    }
+    void setDepth (float d) { depth = juce::jlimit (0.0f, 1.0f, d); }
+    int latency() const { return N; }
+    float lastReductionDb = 0.0f;
+
+    void process (float* L, float* R, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            in[0][(size_t) inPos] = L[i];
+            if (chans > 1) in[1][(size_t) inPos] = R != nullptr ? R[i] : L[i];
+            inPos = (inPos + 1) % N;
+
+            L[i] = out[0][(size_t) outPos];
+            out[0][(size_t) outPos] = 0.0f;
+            if (chans > 1 && R != nullptr) { R[i] = out[1][(size_t) outPos]; out[1][(size_t) outPos] = 0.0f; }
+            outPos = (outPos + 1) % (2 * N);
+
+            if (++count >= hop) { count = 0; frame(); }
+        }
+    }
+
+private:
+    void frame()
+    {
+        for (int c = 0; c < chans; ++c)
+        {
+            auto& b = buf[c];
+            for (int i = 0; i < N; ++i) b[(size_t) i] = in[c][(size_t) ((inPos + i) % N)] * win[(size_t) i];
+            std::fill (b.begin() + N, b.end(), 0.0f);
+            fft->performRealOnlyForwardTransform (b.data());
+        }
+        // potencia combinada, suavizada no tempo (~30 ms) para nao reagir ao "chiado" de cada quadro
+        for (int k = 0; k < bins; ++k)
+        {
+            float e = 0.0f;
+            for (int c = 0; c < chans; ++c) { const float re = buf[c][(size_t) (2 * k)], im = buf[c][(size_t) (2 * k + 1)]; e += re * re + im * im; }
+            pw[(size_t) k] = pwA * pw[(size_t) k] + (1.0f - pwA) * e;
+            logm[(size_t) k] = 10.0f * std::log10 (pw[(size_t) k] + 1.0e-20f);
+        }
+        pre[0] = 0.0;
+        for (int k = 0; k < bins; ++k) pre[(size_t) k + 1] = pre[(size_t) k] + pw[(size_t) k];
+
+        float redSum = 0.0f; int redN = 0;
+        for (int k = 0; k < bins; ++k)
+        {
+            float target = 1.0f;
+            if (depth > 0.0f && k >= kLo && k <= kHi && logm[(size_t) k] > -120.0f)
+            {
+                const int w = std::max (5, (int) (k * 0.12f));         // ~1/3 de oitava
+                const int a = std::max (0, k - w), b = std::min (bins - 1, k + w);
+                // media em volta SEM o centro (+-2 bins), para o proprio pico nao puxar a referencia
+                const int ca = std::max (a, k - 2), cb = std::min (b, k + 2);
+                const double tot = (pre[(size_t) b + 1] - pre[(size_t) a]) - (pre[(size_t) cb + 1] - pre[(size_t) ca]);
+                const int cnt = (b - a + 1) - (cb - ca + 1);
+                const double meanPw = cnt > 0 ? tot / (double) cnt : pw[(size_t) k];
+                const float excess = logm[(size_t) k] - 10.0f * (float) std::log10 (meanPw + 1.0e-20);
+                const float red = std::min (12.0f * depth + 2.0f, std::max (0.0f, (excess - 6.0f) * (0.35f + 0.65f * depth)));
+                target = dbToGain (-red);
+                redSum += red; ++redN;
+            }
+            float& g = gain[(size_t) k];
+            g = target < g ? atk * g + (1.0f - atk) * target : rel * g + (1.0f - rel) * target;
+        }
+        lastReductionDb = redN > 0 ? redSum / (float) redN : 0.0f;
+
+        for (int c = 0; c < chans; ++c)
+        {
+            auto& b = buf[c];
+            for (int k = 0; k < bins; ++k) { b[(size_t) (2 * k)] *= gain[(size_t) k]; b[(size_t) (2 * k + 1)] *= gain[(size_t) k]; }
+            for (int k = 1; k < N / 2; ++k)
+            {   // espelho conjugado
+                b[(size_t) (2 * (N - k))] = b[(size_t) (2 * k)];
+                b[(size_t) (2 * (N - k) + 1)] = -b[(size_t) (2 * k + 1)];
+            }
+            fft->performRealOnlyInverseTransform (b.data());
+            // Hann na analise e na sintese com hop N/4: soma = 1.5
+            for (int i = 0; i < N; ++i)
+                out[c][(size_t) ((outPos + i) % (2 * N))] += b[(size_t) i] * win[(size_t) i] * (1.0f / 1.5f);
+        }
+    }
+
+    double sr = 48000;
+    int chans = 2, inPos = 0, outPos = 0, count = 0, kLo = 4, kHi = 250;
+    float depth = 0.0f, atk = 0.5f, rel = 0.9f, pwA = 0.8f;
+    std::unique_ptr<juce::dsp::FFT> fft;
+    std::vector<float> win, logm, gain, pw;
+    std::vector<double> pre;
+    std::vector<float> in[2], out[2], buf[2];
 };
 
 } // namespace amu

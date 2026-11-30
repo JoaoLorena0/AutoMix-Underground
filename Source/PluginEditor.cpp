@@ -39,6 +39,7 @@ namespace
     const Rect rGenre     { 66, SY + 17, 108, 11 };
     const Rect rBar       { SX + 24, SY + 99, SW - 48, 11 };
     const Rect rExt       { SX + 3, SY + 3, 41, 11 };
+    const Rect rEq        { SX + SW - 32, SY + 3, 29, 11 };
     const int knobL_x = SX + 24, knobR_x = SX + SW - 24, knob_y = SY + 78, knobR = 8;
     const int btnY = 172, btnL = 64, btnC = 120, btnRx = 176;
 
@@ -100,7 +101,7 @@ void AutoMixEditor::timerCallback()
     blink = std::max (0.0f, blink - dt);
 
     shownShort += 0.25f * (std::max (-60.0f, proc.outShortLufs()) - shownShort);
-    shownGr = std::max (std::max (proc.gainReductionDb(), proc.duckDb()), shownGr * 0.85f);
+    shownGr = std::max (std::max (std::max (proc.gainReductionDb(), proc.duckDb()), proc.tameDb() * 2.0f), shownGr * 0.85f);
 
     render();
     repaint();
@@ -373,6 +374,13 @@ void AutoMixEditor::drawHud()
         cv.rect (rExt.x, rExt.y, rExt.w, rExt.h, rgb (16, 10, 28));
         cv.textShadow (rExt.x + 3, rExt.y + 2, ext ? "PLUG+" : "PLUG-", cText, cShadow);
     }
+    if (! master)
+    {
+        const bool eq = proc.apvts.getRawParameterValue ("smarteq")->load() > 0.5f;
+        cv.fill (rEq.x, rEq.y, rEq.w, rEq.h, eq ? rgb (40, 90, 150) : rgb (24, 16, 40));
+        cv.rect (rEq.x, rEq.y, rEq.w, rEq.h, rgb (16, 10, 28));
+        cv.textShadow (rEq.x + 3, rEq.y + 2, eq ? "EQ+" : "EQ-", cText, cShadow);
+    }
     tab (rTabTrack, "FAIXA", ! master);
     tab (rTabMaster, "MASTER", master);
 
@@ -484,6 +492,7 @@ AutoMixEditor::Hit AutoMixEditor::hitAt (juce::Point<int> p) const
     if (inCircle (btnRx, btnY, 15)) return Hit::BtnInfo;
     if (showInfo && x >= SX && x < SX + SW && y >= SY + 16 && y < SY + SH) return Hit::None;
     if (rExt.contains (x, y)) return Hit::ExtToggle;
+    if (rEq.contains (x, y) && ! proc.isMaster()) return Hit::EqToggle;
     if (rTabTrack.contains (x, y)) return Hit::TabTrack;
     if (rTabMaster.contains (x, y)) return Hit::TabMaster;
     if (rGenre.contains (x, y)) return x < rGenre.x + rGenre.w / 2 ? Hit::GenrePrev : Hit::GenreNext;
@@ -541,6 +550,9 @@ void AutoMixEditor::mouseDown (const juce::MouseEvent& e)
             break;
         case Hit::BtnLearn: proc.toggleGlobalLearn(); break;
         case Hit::BtnInfo:  showInfo = ! showInfo; break;
+        case Hit::EqToggle:
+            setParam ("smarteq", proc.apvts.getRawParameterValue ("smarteq")->load() > 0.5f ? 0.0f : 1.0f);
+            break;
         case Hit::ExtToggle:
             setParam ("external", proc.apvts.getRawParameterValue ("external")->load() > 0.5f ? 0.0f : 1.0f);
             break;

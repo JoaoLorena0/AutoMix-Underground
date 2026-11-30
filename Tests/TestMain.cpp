@@ -416,6 +416,48 @@ int main()
 
 
 
+
+    std::printf ("\n[EQ inteligente]\n");
+    {
+        // profundidade 0: tem que sair identico (so atrasado N amostras)
+        SpectralTamer tm; tm.prepare (FS, 2); tm.setDepth (0.0f);
+        std::vector<float> L (48000), R (48000), L0, R0;
+        std::mt19937 rg (3); std::normal_distribution<float> nd (0.0f, 0.1f);
+        for (int i = 0; i < 48000; ++i) { L[(size_t) i] = nd (rg); R[(size_t) i] = nd (rg); }
+        L0 = L; R0 = R;
+        for (int i = 0; i < 48000; i += 512) tm.process (L.data() + i, R.data() + i, std::min (512, 48000 - i));
+        double err = 0, ref = 0;
+        for (int i = 4096; i < 48000; ++i) { const double d = L[(size_t) i] - L0[(size_t) (i - SpectralTamer::N)]; err += d * d; ref += (double) L0[(size_t) i] * L0[(size_t) i]; }
+        CHECK (10 * std::log10 (err / ref + 1e-30) < -60.0, "sem corte o audio passa intacto (erro %.1f dB, latencia %d)", 10 * std::log10 (err / ref + 1e-30), SpectralTamer::N);
+
+        // ressonancia de 3 kHz em cima de ruido: tem que cair, e o resto ficar parecido
+        SpectralTamer t2; t2.prepare (FS, 2); t2.setDepth (0.8f); t2.setRange (250.0f, 12000.0f);
+        std::vector<float> x (96000), y;
+        for (int i = 0; i < 96000; ++i) x[(size_t) i] = nd (rg) * 0.3f + 0.3f * (float) std::sin (2 * kPi * 3000.0 * i / FS);
+        y = x;
+        for (int i = 0; i < 96000; i += 512) t2.process (y.data() + i, nullptr, std::min (512, 96000 - i));
+        // filtro de banda bem ingreme (o seno de 3 kHz e 25 dB mais alto que o ruido)
+        auto band = [&] (const std::vector<float>& v, double f, int off)
+        {
+            Biquad hp[4], lp[4];
+            for (auto& h : hp) h.highPass (FS, f * 0.85);
+            for (auto& l : lp) l.lowPass (FS, f * 1.15);
+            double e = 0;
+            for (int i = 48000 + off; i < 96000 + std::min (0, off); ++i)
+            {
+                float z = v[(size_t) i];
+                for (auto& h : hp) z = h.process (z, 0);
+                for (auto& l : lp) z = l.process (z, 0);
+                e += z * z;
+            }
+            return e;
+        };
+        const double resDrop = 10 * std::log10 (band (y, 3000, 0) / band (x, 3000, -SpectralTamer::N));
+        const double restDrop = 10 * std::log10 (band (y, 500, 0) / band (x, 500, -SpectralTamer::N));
+        CHECK (resDrop < -6.0, "ressonancia de 3 kHz cortada em %.1f dB", resDrop);
+        CHECK (std::fabs (restDrop) < 1.5, "resto do espectro quase intacto (%.1f dB em 500 Hz)", restDrop);
+    }
+
     std::printf ("\n[rap / trap experimental]\n");
     {
         // 808 quase so seno: o AutoMix deve criar harmonicos acima de 150 Hz sem mexer no sub

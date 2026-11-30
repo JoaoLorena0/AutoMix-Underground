@@ -27,7 +27,7 @@ struct Analysis
 };
 
 // Funcoes abstratas que a cadeia pode precisar
-enum class Fn { Punch, Comp, Air, Saturate, Clip, Width, Denoise };
+enum class Fn { Punch, Comp, Air, Saturate, Clip, Width, Denoise, Tame };
 
 inline const char* fnName (Fn f)
 {
@@ -40,17 +40,44 @@ inline const char* fnName (Fn f)
         case Fn::Clip:     return "clipper";
         case Fn::Width:    return "abertura";
         case Fn::Denoise:  return "limpeza de ruido";
+        case Fn::Tame:     return "EQ inteligente";
     }
     return "?";
 }
 
 struct Need { Fn fn; float amount; };    // amount 0..1
 
+// quanto o "EQ inteligente" (estilo soothe) trabalha em cada instrumento (0 = desligado)
+inline float tameDepthFor (Role r, Genre g)
+{
+    float d = 0.0f;
+    switch (r)
+    {
+        case Role::Vocal:   d = 0.8f; break;
+        case Role::BackVox: d = 0.7f; break;
+        case Role::Hats:    d = 0.6f; break;
+        case Role::Lead: case Role::Guitar: d = 0.5f; break;
+        case Role::Keys: case Role::Pad: case Role::Other: case Role::Auto: d = 0.4f; break;
+        case Role::Snare: case Role::Perc: case Role::FX: d = 0.3f; break;
+        case Role::Kick:    d = 0.15f; break;
+        case Role::Sub808: case Role::Bass: case Role::Count: d = 0.0f; break;
+    }
+    if (g == Genre::LoFi) d *= 0.5f;     // lo-fi vive de sujeira
+    return d;
+}
+inline void tameRangeFor (Role r, float& lo, float& hi)
+{
+    lo = 200.0f; hi = 12000.0f;
+    if (r == Role::Hats) { lo = 2000.0f; hi = 16000.0f; }
+    if (r == Role::Vocal || r == Role::BackVox) { lo = 250.0f; hi = 12000.0f; }
+}
+
 // ------------------------------------------------------------------ regras
-inline std::vector<Need> decideChain (Role r, Genre g, const Analysis& a)
+inline std::vector<Need> decideChain (Role r, Genre g, const Analysis& a, float tameDepth = 0.0f)
 {
     std::vector<Need> out;
     if (! a.valid) return out;
+    if (tameDepth > 0.0f) out.push_back ({ Fn::Tame, tameDepth });   // soothe2 se existir (senao o interno faz)
 
     const bool hard   = (g == Genre::HardTechno || g == Genre::DnB || g == Genre::Dubstep || g == Genre::Phonk || g == Genre::FunkBR);
     const bool urban  = isRapGenre (g);
@@ -200,6 +227,14 @@ inline std::vector<Recipe> recipeBook (float amt, float thrDb)
     book.push_back ({ Fn::Width, "kHs Haas", { "khs haas" }, 4, {
         { { "delay", "time" }, {}, NAN, NAN, lerp (4, 12), NAN, lerp (0.1f, 0.25f), true },
         { { "mix", "dry/wet" }, {}, NAN, lerp (20, 45), NAN, NAN, lerp (0.2f, 0.45f), false },
+    } });
+
+    // EQ INTELIGENTE
+    book.push_back ({ Fn::Tame, "soothe2", { "soothe2", "soothe" }, 10, {
+        { { "depth" }, {}, NAN, NAN, NAN, NAN, lerp (0.25f, 0.6f), true },
+        { { "sharpness" }, {}, NAN, NAN, NAN, NAN, 0.4f, false },
+        { { "selectivity" }, {}, NAN, NAN, NAN, NAN, 0.45f, false },
+        { { "mix" }, { "delta" }, NAN, 100.0f, NAN, NAN, 1.0f, false },
     } });
 
     // LIMPEZA
