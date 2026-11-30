@@ -100,6 +100,11 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     smoothGain = 1.0f; smoothPost = 1.0f; kickPeak = 0.0f; vocalPeakDb = -100.0f; curDipDb = 0.0f;
     cfgKey = -1;
     scratch.setSize (2, maxBlock, false, true, true);
+    for (auto& d : dly) d.assign ((size_t) (sr * 0.6) + 8, 0.0f);
+    harmEnv = 0.0f;
+    harmRel = (float) std::exp (-1.0 / (0.3 * sr));
+    dlyPos = 0;
+    for (auto* b : { &harmHp1, &harmHp2, &presence, &slapHp, &slapLp }) b->reset();
     {
         const juce::SpinLock::ScopedLockType sl (chainLock);
         if (chain != nullptr)
@@ -210,6 +215,14 @@ void AutoMixProcessor::finishLearn()
             if (SpectrumLearner::bandFreq (k) > 8000.0f) hiE += pw;
         }
         L.highFrac = tot > 0 ? (float) (hiE / tot) : 0.0f;
+        double sub = 0, mid = 0;
+        for (int k = 0; k < SpectrumLearner::numBands; ++k)
+        {
+            if (db[(size_t) k] < -140.0f) continue;
+            const double pw = std::pow (10.0, db[(size_t) k] / 10.0), f = SpectrumLearner::bandFreq (k);
+            if (f < 100.0) sub += pw; else if (f > 150.0 && f < 1500.0) mid += pw;
+        }
+        L.harmRatioDb = (sub > 0 && mid > 0) ? (float) (10.0 * std::log10 (mid / sub)) : (sub > 0 ? -40.0f : 0.0f);
     }
     {
         std::vector<float> nonSilent;
@@ -325,6 +338,39 @@ void AutoMixProcessor::updateConfig (int numCh)
         vocalDip.setIdentity();
         curDipDb = 0.0f;
 
+        // ---- extras de rap/trap
+        const bool rap = isRapGenre (g);
+        rp.dipForVocal = rp.dipForVocal || (rap && (r == Role::Sub808 || r == Role::Hats));   // hats e harmonicos do 808 abrem espaco pra voz
+        harmAmt = 0.0f;
+        if (r == Role::Sub808 || (rap && r == Role::Bass))
+        {
+            float base = 0.2f;
+            if (g == Genre::TrapExp) base = 0.55f; else if (g == Genre::Trap) base = 0.4f;
+            else if (g == Genre::Phonk) base = 0.75f; else if (g == Genre::FunkBR) base = 0.6f;
+            // 808 "puro" (quase so seno) precisa de mais harmonicos; 808 ja sujo, de menos
+            const float need = L.valid ? juce::jlimit (0.2f, 1.3f, (-6.0f - L.harmRatioDb) / 14.0f) : 0.8f;
+            harmAmt = base * need * amount;
+            harmDrive = 2.5f + 3.0f * base;
+        }
+        harmHp1.highPass (sr, 150.0, 0.5412); harmHp2.highPass (sr, 150.0, 1.3066);
+
+        const bool voice = (r == Role::Vocal || r == Role::BackVox);
+        if (rap && voice) presence.peak (sr, 3800.0, 1.0, (r == Role::Vocal ? 2.0 : 1.0) * amount);
+        else presence.setIdentity();
+        vocSatMix = (rap && voice) ? 0.22f * amount : 0.0f;
+        slapMix = 0.0f;
+        if (rap && voice)
+        {
+            // slapback curto: voz "dentro" do beat sem lavar com reverb
+            double ms = r == Role::Vocal ? 105.0 : 150.0;
+            if (hostBpm > 40.0 && r == Role::BackVox) ms = 30000.0 / hostBpm;        // colcheia
+            slapSamples = juce::jlimit (1, (int) dly[0].size() - 2, (int) (ms * 0.001 * sr));
+            slapOffsetR = (int) (0.007 * sr);
+            slapMix = dbToGain (r == Role::Vocal ? -17.0f : -12.0f) * amount;
+            slapHp.highPass (sr, 300.0); slapLp.lowPass (sr, 4500.0);
+        }
+        if (rap && r == Role::Vocal && rp.hpfHz < 100.0f) { hpf1.highPass (sr, 100.0, 0.5412); hpf2.highPass (sr, 100.0, 1.3066); }
+
         const bool transient = (r == Role::Kick || r == Role::Snare || r == Role::Perc || r == Role::Hats);
         const float thr = target + (transient ? 9.0f : 5.0f);
         comp.set (thr, 1.0f + (rp.compRatio - 1.0f) * amount, rp.compAttackMs, rp.compReleaseMs);
@@ -355,6 +401,9 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     auto& bus = SharedBus::get();
     const bool master = isMaster();
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            if (auto bpm = pos->getBpm()) hostBpm = *bpm;
 
     // genero efetivo
     const int gsel = (int) pGenre->load();
@@ -456,7 +505,7 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
     if (rp.dipForVocal)
     {
         const float act = bus.maxVocalEnv (slotIndex);
-        const float tgt = -3.0f * amount * act;
+        const float tgt = (isRapGenre (effectiveGenre()) ? -4.0f : -3.0f) * amount * act;
         const float nd = curDipDb + 0.3f * (tgt - curDipDb);
         if (std::fabs (nd - curDipDb) > 0.02f || dipCounter++ == 0) { curDipDb = nd; vocalDip.peak (sr, 2500.0, 0.9, curDipDb); }
     }
@@ -486,6 +535,17 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
             x = hpf2.process (hpf1.process (x, c), c);
             x = cuts[2].process (cuts[1].process (cuts[0].process (x, c), c), c);
             x = shelf.process (x, c);
+            x = presence.process (x, c);
+            if (harmAmt > 0.0f)
+            {
+                // harmonicos so acima de 150 Hz: o sub continua limpo.
+                // A saturacao e normalizada pelo envelope, entao os harmonicos acompanham o volume do 808.
+                if (c == 0) harmEnv = std::max (std::fabs (x), harmEnv * harmRel);
+                const float ref = std::max (harmEnv, 1.0e-4f);
+                const float sat = std::tanh (harmDrive * x / ref) / std::tanh (harmDrive) * ref;
+                x += 2.2f * harmAmt * harmHp2.process (harmHp1.process (sat, c), c);
+            }
+            if (vocSatMix > 0.0f) x += vocSatMix * (std::tanh (2.5f * x) / 2.5f - x) * 2.0f;
             if (rp.dipForVocal) x = vocalDip.process (x, c);
             *s[c] = x;
         }
@@ -501,6 +561,19 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
         const float cg = comp.gainFor (std::max (std::fabs (l), std::fabs (r)));
         l *= cg; r *= cg;
         maxGr = std::max (maxGr, comp.lastGr);
+
+        if (slapMix > 0.0f)
+        {
+            const int N = (int) dly[0].size();
+            const float in = 0.5f * (l + r);
+            dly[0][(size_t) dlyPos] = in;
+            const float wl = dly[0][(size_t) ((dlyPos - slapSamples + N) % N)];
+            const float wr = dly[0][(size_t) ((dlyPos - slapSamples - slapOffsetR + 2 * N) % N)];
+            const float fl = slapLp.process (slapHp.process (wl, 0), 0);
+            const float fr = stereo ? slapLp.process (slapHp.process (wr, 1), 1) : fl;
+            l += slapMix * fl; r += slapMix * fr;
+            dlyPos = (dlyPos + 1) % N;
+        }
 
         if (doDuck)
         {
@@ -917,6 +990,7 @@ void AutoMixProcessor::getStateInformation (juce::MemoryBlock& destData)
     e->setAttribute ("highFrac", L.highFrac);
     e->setAttribute ("corr", L.corr);
     e->setAttribute ("noise", L.noiseFloorDb);
+    e->setAttribute ("harm", L.harmRatioDb);
     copyXmlToBinary (*xml, destData);
 }
 
@@ -947,6 +1021,7 @@ void AutoMixProcessor::setStateInformation (const void* data, int sizeInBytes)
         L.highFrac = (float) e->getDoubleAttribute ("highFrac", 0.1);
         L.corr = (float) e->getDoubleAttribute ("corr", 1.0);
         L.noiseFloorDb = (float) e->getDoubleAttribute ("noise", -120.0);
+        L.harmRatioDb = (float) e->getDoubleAttribute ("harm", -10.0);
         xml->removeChildElement (e, true);
     }
     if (xml->hasTagName (apvts.state.getType()))

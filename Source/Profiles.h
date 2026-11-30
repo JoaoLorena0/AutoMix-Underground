@@ -58,12 +58,12 @@ inline const RoleProfile roleProfiles[(int) Role::Count] = {
 
 enum class Genre : int
 {
-    FollowMaster = 0, Techno, HardTechno, House, DnB, Dubstep, Trap, Phonk, FunkBR, LoFi, Streaming, Count
+    FollowMaster = 0, Techno, HardTechno, House, DnB, Dubstep, Trap, Phonk, FunkBR, LoFi, Streaming, TrapExp, Count
 };
 
 inline const char* genreNames[] = {
     "Seguir Master", "Techno", "Hard Techno", "House / Tech House", "Drum & Bass",
-    "Dubstep / Bass", "Trap / Drill", "Phonk", "Funk BR", "Boom Bap / Lo-fi", "Streaming (-14)"
+    "Dubstep / Bass", "Trap / Drill", "Phonk", "Funk BR", "Boom Bap / Lo-fi", "Streaming (-14)", "Rap / Trap Experimental"
 };
 
 struct GenreProfile
@@ -92,7 +92,11 @@ inline const GenreProfile genreProfiles[(int) Genre::Count] = {
     /* FunkBR     */ {  -7.0f, -1.0f, 100.0f, 3.0f, 0.8f, -4.0f,     0.0f,  0, 1,   0, 1, -1 },  // estimativa
     /* LoFi       */ { -11.0f, -1.0f, 120.0f, 2.0f, 0.1f, -5.0f, 14000.0f, -2, -1, -1, -2, 3 },  // estimativa
     /* Streaming  */ { -14.0f, -1.0f, 120.0f, 4.0f, 0.1f, -4.3f,     0.0f,  0, 0,   0, 0, 0 },
+    /* TrapExp    */ {  -8.0f, -1.0f,  90.0f, 2.0f, 0.6f, -4.2f,     0.0f,  0, 1.5f, 0, 0, -1 },  // estimativa (trap: -10.3 a -6.7)
 };
+
+// generos de rap/trap: voz na frente, 808 com harmonicos, slapback na voz
+inline bool isRapGenre (Genre g) { return g == Genre::Trap || g == Genre::Phonk || g == Genre::FunkBR || g == Genre::TrapExp; }
 
 // ---------------------------------------------------------- deteccao pelo nome
 inline Role roleFromName (const std::string& nameIn)

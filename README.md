@@ -33,6 +33,17 @@ O aprendizado fica salvo no projeto.
 - **Sidechain automático:** o grave do baixo/808 abaixa quando o kick bate. As instâncias conversam entre si, sem precisar rotear nada.
 - **Espaço para o vocal:** synths, pads e guitarras abrem espaço em 1,5–5 kHz quando o vocal canta.
 
+**Rap / Trap Experimental (e trap, phonk, funk)**
+- **808 grave que aparece no celular:** gera harmônicos só acima de 150 Hz, na medida certa para o 808 que ele analisou (808 "puro" ganha mais). O sub continua limpo e dominando.
+- **Voz colada no beat:** passa-alta em 100 Hz, presença em 3,8 kHz, saturação leve e um slapback curto (105 ms, filtrado), em vez de reverb que lava a voz.
+- **Espaço pra voz:** os hats e os harmônicos do 808 também abaixam em 1,5–5 kHz quando a voz canta (até 4 dB).
+
+**Usando os seus plugins (PLUG+)**
+- Depois da análise, o AutoMix escolhe quais dos seus VST3 entram em cada canal e ajusta os parâmetros. Exemplos: Puncher2 Lite ou kHs Transient Shaper no kick, kHs Clipper no 808, Bertom Denoiser + kHs Compressor + Fresh Air no vocal, kHs Stereo em pads e backing vocals.
+- Os parâmetros são encontrados pelo nome, e o valor é acertado pelo número que o plugin mostra. Se o plugin não tiver os parâmetros esperados, ele não é usado.
+- Se algum plugin gerar áudio inválido ou subir o volume de forma absurda, a cadeia desliga na hora (o PLUG fica vermelho).
+- Relatório com o que foi encontrado e ajustado: `Documentos\AutoMix Underground\relatorio_plugins.txt`.
+
 **No Master**
 - Correção de inclinação espectral (mais grave ou mais agudo) conforme o gênero.
 - Grave em mono, compressor de cola, clipper suave e limiter com lookahead, os dois em 4x oversampling.

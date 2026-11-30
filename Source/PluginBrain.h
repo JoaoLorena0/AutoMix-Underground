@@ -53,7 +53,7 @@ inline std::vector<Need> decideChain (Role r, Genre g, const Analysis& a)
     if (! a.valid) return out;
 
     const bool hard   = (g == Genre::HardTechno || g == Genre::DnB || g == Genre::Dubstep || g == Genre::Phonk || g == Genre::FunkBR);
-    const bool urban  = (g == Genre::Trap || g == Genre::Phonk || g == Genre::FunkBR);
+    const bool urban  = isRapGenre (g);
     const bool lofi   = (g == Genre::LoFi);
     const bool dull   = a.highFrac < 0.02f;          // pouca energia acima de 8 kHz
     const bool narrow = a.corr > 0.92f;              // quase mono
@@ -71,9 +71,10 @@ inline std::vector<Need> decideChain (Role r, Genre g, const Analysis& a)
             if (lofi) out.push_back ({ Fn::Saturate, 0.3f });
             break;
         case Role::Sub808:
-            // 808 distorcido aparece em caixinha de som pequena (phonk/funk/trap)
-            if (urban || hard) out.push_back ({ Fn::Saturate, g == Genre::Phonk || g == Genre::FunkBR ? 0.8f : 0.45f });
-            out.push_back ({ Fn::Clip, 0.3f });
+            // no rap/trap os harmonicos do 808 sao gerados pelo proprio AutoMix (multibanda, sub limpo);
+            // distorcer o canal inteiro com um plugin comum estragaria o grave
+            if (! isRapGenre (g) && hard) out.push_back ({ Fn::Saturate, 0.45f });
+            out.push_back ({ Fn::Clip, isRapGenre (g) ? 0.45f : 0.3f });
             break;
         case Role::Bass:
             out.push_back ({ Fn::Saturate, hard ? 0.5f : 0.25f });

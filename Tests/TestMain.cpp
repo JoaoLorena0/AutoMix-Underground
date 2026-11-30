@@ -203,8 +203,8 @@ int main()
     std::printf ("\n[cerebro]\n");
     {
         Analysis a; a.valid = true; a.crest = 12; a.highFrac = 0.05f; a.corr = 0.5f; a.noiseFloorDb = -80;
-        auto n808 = decideChain (Role::Sub808, Genre::Phonk, a);
-        CHECK (! n808.empty() && n808[0].fn == Fn::Saturate && n808[0].amount > 0.7f, "808 no phonk pede saturacao forte (%zu passos)", n808.size());
+        auto n808 = decideChain (Role::Sub808, Genre::TrapExp, a);
+        CHECK (n808.size() == 1 && n808[0].fn == Fn::Clip, "808 no trap: so clipper externo (harmonicos sao internos, sub limpo)");
         Analysis v = a; v.noiseFloorDb = -50; v.highFrac = 0.005f;
         auto nv = decideChain (Role::Vocal, Genre::Trap, v);
         CHECK (nv.size() == 3 && nv[0].fn == Fn::Denoise && nv[2].fn == Fn::Air, "vocal com chiado e abafado: limpeza -> compressao -> brilho");
@@ -410,6 +410,50 @@ int main()
         CHECK (b.valid && std::fabs (a.gainDb - b.gainDb) < 0.01f && a.numCuts == b.numCuts, "aprendizado restaurado do projeto (ganho %.1f dB, %d cortes)", b.gainDb, b.numCuts);
     }
 
+
+
+    std::printf ("\n[rap / trap experimental]\n");
+    {
+        // 808 quase so seno: o AutoMix deve criar harmonicos acima de 150 Hz sem mexer no sub
+        AutoMixProcessor p8;
+        p8.setTrackNameForTest ("808");
+        setChoice (p8, "genre", (int) Genre::TrapExp);
+        p8.setPlayConfigDetails (2, 2, FS, BLOCK);
+        p8.prepareToPlay (FS, BLOCK);
+        juce::AudioBuffer<float> b (2, BLOCK);
+        double ph8 = 0;
+        Biquad subIn, subOut, midIn, midOut, midIn2, midOut2;
+        subIn.lowPass (FS, 90.0); subOut.lowPass (FS, 90.0);
+        midIn.highPass (FS, 200.0); midOut.highPass (FS, 200.0); midIn2.lowPass (FS, 1500.0); midOut2.lowPass (FS, 1500.0);
+        double eSubIn = 0, eSubOut = 0, eMidIn = 0, eMidOut = 0;
+        auto run8 = [&] (double secs, bool measure)
+        {
+            for (int k = 0; k < (int) (secs * FS / BLOCK); ++k)
+            {
+                for (int i = 0; i < BLOCK; ++i)
+                {
+                    const double tb = std::fmod (ph8 / FS, 0.75);
+                    const float x = (float) (0.6 * std::exp (-tb / 0.6) * std::sin (2 * kPi * 45.0 * ph8 / FS));
+                    b.setSample (0, i, x); b.setSample (1, i, x); ph8 += 1;
+                    if (measure) { const float si = subIn.process (x, 0), mi = midIn2.process (midIn.process (x, 0), 0); eSubIn += si * si; eMidIn += mi * mi; }
+                }
+                p8.processBlock (b, midi);
+                if (measure)
+                    for (int i = 0; i < BLOCK; ++i)
+                    {
+                        const float y = b.getSample (0, i);
+                        const float so = subOut.process (y, 0), mo = midOut2.process (midOut.process (y, 0), 0);
+                        eSubOut += so * so; eMidOut += mo * mo;
+                    }
+            }
+        };
+        p8.toggleGlobalLearn(); run8 (4.0, false); p8.toggleGlobalLearn(); run8 (8.0, false); run8 (4.0, true);
+        const double before = 10 * std::log10 ((eMidIn + 1e-20) / (eSubIn + 1e-20));
+        const double after = 10 * std::log10 ((eMidOut + 1e-20) / (eSubOut + 1e-20));
+        CHECK (after - before > 12.0, "808: harmonicos audiveis no celular (+%.1f dB em 200-1500 Hz em relacao ao sub)", after - before);
+        CHECK (after < -3.0, "808: o sub continua dominando (harmonicos %.1f dB abaixo do sub)", -after);
+        CHECK (finiteBuf (b), "808: audio valido");
+    }
 
     std::printf ("\n[cadeia de plugins externos]\n");
     {

@@ -10,7 +10,7 @@ namespace
     constexpr int SX = 10, SY = 30, SW = 220, SH = 112;
 
     const char* shortGenre[] = { "SEGUE MASTER", "TECHNO", "HARD TECHNO", "HOUSE", "DRUM&BASS", "DUBSTEP",
-                                 "TRAP/DRILL", "PHONK", "FUNK BR", "BOOM BAP/LOFI", "STREAMING" };
+                                 "TRAP/DRILL", "PHONK", "FUNK BR", "BOOM BAP/LOFI", "STREAMING", "RAP/TRAP EXP" };
     const char* shortRole[] = { "AUTO", "KICK", "808/SUB", "BASS", "SNARE/CLAP", "HATS", "PERC", "VOCAL",
                                 "BACKING", "LEAD/SYNTH", "KEYS", "GUITAR", "PAD", "FX", "OUTROS" };
 

@@ -45,6 +45,12 @@ Outras referências: masters de club costumam ficar entre −6 e −9 LUFS, e os
 - Em mixes com kick e baixo fortes, o grave dispara o limiter e puxa o resto junto (Puremix). Por isso o plugin põe o grave em mono e usa o clipper suave antes do limiter.
 - Ganho por canal: picos entre −12 e −6 dBFS e média em torno de −18 dBFS (Gearnews). O plugin usa o kick em −18 LUFS como referência para os níveis dos canais.
 
+## Rap / trap: 808 e voz
+
+- O sub puro some em celular, notebook e fone. Saturação cria harmônicos que essas caixas reproduzem, e o cérebro completa a fundamental (Violet Recording). O jeito comum é manter a fundamental limpa e distorcer só acima de ~100–150 Hz (Violet Recording). O plugin faz exatamente isso, internamente.
+- Para a voz sentar em beat denso de trap: passa-alta forte para abrir espaço pro 808, cortes de lama e presença em 3–5 kHz, porque os hats em camadas enchem essa faixa (Antares). Saturação ajuda a voz a atravessar (Gear4Music), e um slapback costuma bastar para colar a voz no beat (Image-Line, suporte técnico).
+- Perfil "Rap / Trap Experimental": alvo de −8 LUFS, dentro da faixa central do trap no MixGraph (−10.3 a −6.7). É uma estimativa.
+
 ## Fontes
 
 - MixGraph – LUFS meter e medianas por gênero: https://www.mixgraph.io/tools/lufs-meter
@@ -64,3 +70,8 @@ Outras referências: masters de club costumam ficar entre −6 e −9 LUFS, e os
 - Nail The Mix – Clipping on your mix bus: https://www.nailthemix.com/?p=15261
 - Puremix – Why your mix bus limiter is killing your low end: https://www.puremix.com/blog/why-your-mix-bus-limiter-is-killing-your-low-end
 - Gearnews – Fixing gain structure problems: https://www.gearnews.com/fixing-gain-structure-problems-studio/
+- Violet Recording – How to mix 808s: https://violetrecording.com/how-to-mix-808s/
+- Violet Recording – How to make 808s hit harder: https://violetrecording.com/how-to-make-808s-hit-harder/
+- Antares – Vocals in dense hip-hop and trap beats: https://www.antarestech.com/blog/how-to-make-your-vocals-sit-in-dense-hip-hop-trap-beats
+- Gear4Music – Mixing rap: https://www.gear4music.com/blog/?p=35828
+- Image-Line forum – Glue vocals with a beat: https://forum.image-line.com/viewtopic.php?p=2083121

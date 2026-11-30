@@ -26,6 +26,7 @@ struct Learned
     float calibTrimDb = 0.0f;
     // medidas para o cerebro escolher plugins
     float crest = 0.0f, dynFrac = 0.0f, highFrac = 0.0f, corr = 1.0f, noiseFloorDb = -120.0f;
+    float harmRatioDb = -10.0f;    // energia 150-1500 Hz vs abaixo de 100 Hz (808 puro = bem negativo)
 };
 
 // plugins do usuario carregados dentro do AutoMix
@@ -140,6 +141,13 @@ private:
     float smoothGain = 1.0f, smoothPost = 1.0f;
     float curDipDb = 0.0f;
     int dipCounter = 0;
+
+    // rap/trap: harmonicos do 808, presenca e "cola" do vocal
+    Biquad harmHp1, harmHp2, presence, slapHp, slapLp;
+    float harmAmt = 0.0f, harmDrive = 4.0f, vocSatMix = 0.0f, slapMix = 0.0f, harmEnv = 0.0f, harmRel = 0.9999f;
+    std::vector<float> dly[2];
+    int dlyPos = 0, slapSamples = 0, slapOffsetR = 0;
+    double hostBpm = 0.0;
 
     // cadeia do master
     Biquad mLow, mHigh, mLp;
