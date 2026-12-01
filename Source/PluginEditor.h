@@ -39,12 +39,16 @@ private:
     void drawSelector (int x, int y, int w, const std::string& text, bool enabled);
     void drawInfo();
 
-    enum class Hit { None, TabTrack, TabMaster, GenrePrev, GenreNext, RolePrev, RoleNext, KnobAmount, KnobTrim, BtnActive, BtnLearn, BtnInfo, ExtToggle, EqToggle };
+    enum class Hit { None, TabTrack, TabMaster, GenrePrev, GenreNext, RolePrev, RoleNext, KnobAmount, KnobTrim, BtnActive, BtnLearn, BtnInfo, ExtToggle, EqToggle, TabVoice, KeyPrev, KeyNext };
     Hit hitAt (juce::Point<int> logical) const;
     void stepChoice (const char* id, int delta, int minIdx);
     void setParam (const char* id, float value);
 
     AutoMixProcessor& proc;
+    juce::TextEditor voiceInput;
+    juce::String lastReply;
+    float replyTimer = 0.0f;
+    void layoutVoiceInput();
     px::Canvas cv;
     px::Raster rs;
     juce::Image img;

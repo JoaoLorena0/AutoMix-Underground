@@ -353,15 +353,23 @@ public:
         for (int i = 0; i < size; ++i)
             window[(size_t) i] = 0.5f - 0.5f * (float) std::cos (2.0 * kPi * i / (size - 1));
         binBand.resize ((size_t) size / 2);
+        binChroma.resize ((size_t) size / 2);
         for (int b = 0; b < size / 2; ++b)
         {
             const double f = (double) b * fs / size;
             int k = f < 20.0 ? -1 : (int) std::floor (6.0 * std::log2 (f / 20.0) + 0.5);
             binBand[(size_t) b] = (k >= 0 && k < numBands) ? k : -1;
+            int pc = -1;
+            if (f >= 80.0 && f <= 1200.0)
+            {
+                const int midi = (int) std::lround (69.0 + 12.0 * std::log2 (f / 440.0));
+                pc = ((midi % 12) + 12) % 12;
+            }
+            binChroma[(size_t) b] = pc;
         }
         reset();
     }
-    void reset() { fill = 0; frames = 0; std::fill (power.begin(), power.end(), 0.0); std::fill (fifo.begin(), fifo.end(), 0.0f); }
+    void reset() { fill = 0; frames = 0; std::fill (power.begin(), power.end(), 0.0); chroma.fill (0.0); std::fill (fifo.begin(), fifo.end(), 0.0f); }
 
     // retorna true quando um quadro esta pronto em 'frame' (para FFT externa)
     inline bool push (float x)
@@ -387,9 +395,12 @@ public:
         {
             const int k = binBand[(size_t) b];
             if (k >= 0) power[(size_t) k] += (double) magnitudes[b] * magnitudes[b];
+            const int pc = binChroma[(size_t) b];
+            if (pc >= 0) chroma[(size_t) pc] += (double) magnitudes[b] * magnitudes[b];
         }
         ++frames;
     }
+    std::array<double, 12> chroma {};   // energia por nota (C..B), 80-1200 Hz
 
     int frames = 0;
     std::array<double, numBands> power {};
@@ -406,7 +417,7 @@ private:
     double sr = 48000;
     int fill = 0;
     std::vector<float> fifo, window;
-    std::vector<int> binBand;
+    std::vector<int> binBand, binChroma;
 };
 
 

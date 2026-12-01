@@ -34,8 +34,9 @@ namespace
     u32 bellyShader (V3 n, u32 base) { return (n.z > 0.45f && n.y < 0.2f) ? cBelly : base; }
 
     struct Rect { int x, y, w, h; bool contains (int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; } };
-    const Rect rTabTrack  { 80, SY + 3, 37, 11 };
-    const Rect rTabMaster { 117, SY + 3, 43, 11 };
+    const Rect rTabTrack  { 64, SY + 3, 37, 11 };
+    const Rect rTabMaster { 101, SY + 3, 43, 11 };
+    const Rect rTabVoice  { 144, SY + 3, 27, 11 };
     const Rect rGenre     { 66, SY + 17, 108, 11 };
     const Rect rBar       { SX + 24, SY + 99, SW - 48, 11 };
     const Rect rExt       { SX + 3, SY + 3, 41, 11 };
@@ -74,12 +75,40 @@ AutoMixEditor::AutoMixEditor (AutoMixProcessor& p) : AudioProcessorEditor (&p), 
     juce::Random rnd (42);
     for (auto& s : stars) s = { rnd.nextInt (SW), rnd.nextInt (40) };
 
+   #if JUCE_MAJOR_VERSION >= 8
+    voiceInput.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 17.0f, juce::Font::bold));
+   #else
+    voiceInput.setFont (juce::Font (juce::Font::getDefaultMonospacedFontName(), 17.0f, juce::Font::bold));
+   #endif
+    voiceInput.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xee120a20));
+    voiceInput.setColour (juce::TextEditor::textColourId, juce::Colour (0xffecf4ff));
+    voiceInput.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff7ee0b5));
+    voiceInput.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff3dff9a));
+    voiceInput.setColour (juce::TextEditor::highlightColourId, juce::Colour (0x553dff9a));
+    voiceInput.setColour (juce::CaretComponent::caretColourId, juce::Colour (0xff3dff9a));
+    voiceInput.setTextToShowWhenEmpty (juce::String::fromUTF8 ("faz a minha voz ficar... (Enter)"), juce::Colour (0xff8a8f99));
+    voiceInput.setIndents (6, 8);
+    voiceInput.onReturnKey = [this]
+    {
+        const auto t = voiceInput.getText().trim();
+        if (t.isNotEmpty()) proc.applyVoiceText (t);
+        voiceInput.clear();
+    };
+    addChildComponent (voiceInput);
+    setWantsKeyboardFocus (true);
+
     setSize (LW * SCALE, LH * SCALE);
+    layoutVoiceInput();
     render();
     startTimerHz (30);
 }
 
 AutoMixEditor::~AutoMixEditor() { stopTimer(); }
+
+void AutoMixEditor::layoutVoiceInput()
+{
+    voiceInput.setBounds ((SX + 6) * SCALE, (SY + 30) * SCALE, (SW - 12) * SCALE, 13 * SCALE);
+}
 
 // ------------------------------------------------------------------ animacao
 void AutoMixEditor::timerCallback()
@@ -102,6 +131,15 @@ void AutoMixEditor::timerCallback()
 
     shownShort += 0.25f * (std::max (-60.0f, proc.outShortLufs()) - shownShort);
     shownGr = std::max (std::max (std::max (proc.gainReductionDb(), proc.duckDb()), proc.tameDb() * 2.0f), shownGr * 0.85f);
+
+    const bool vmode = proc.isVoice() && ! showInfo;
+    if (voiceInput.isVisible() != vmode) voiceInput.setVisible (vmode);
+    {
+        const auto rep = proc.voiceReply();
+        if (rep != lastReply) { lastReply = rep; replyTimer = 10.0f; }
+        replyTimer = std::max (0.0f, replyTimer - dt);
+        if (voiceInput.hasKeyboardFocus (true)) replyTimer = std::max (replyTimer, 0.5f);
+    }
 
     render();
     repaint();
@@ -381,8 +419,10 @@ void AutoMixEditor::drawHud()
         cv.rect (rEq.x, rEq.y, rEq.w, rEq.h, rgb (16, 10, 28));
         cv.textShadow (rEq.x + 3, rEq.y + 2, eq ? "EQ+" : "EQ-", cText, cShadow);
     }
-    tab (rTabTrack, "FAIXA", ! master);
+    const bool vmode = proc.isVoice();
+    tab (rTabTrack, "FAIXA", ! master && ! vmode);
     tab (rTabMaster, "MASTER", master);
+    tab (rTabVoice, "VOZ", vmode);
 
     const int gsel = (int) proc.apvts.getRawParameterValue ("genre")->load();
     std::string gtxt = shortGenre[juce::jlimit (0, (int) Genre::Count - 1, gsel)];
@@ -419,6 +459,34 @@ void AutoMixEditor::drawHud()
     // leitura central
     std::string read = (shownShort > -59.0f ? fmt1 (shownShort) : std::string ("--")) + " / " + fmt1 (tgt) + " LUFS";
     cv.textCentered (SX + SW / 2, SY + 87, read, near ? rgb (160, 255, 190) : cText, cShadow);
+
+    // modo VOZ: resposta do sapinho (abaixo da caixa de texto) e seletor de tom
+    if (vmode)
+    {
+        const auto rep = proc.voiceReply();
+        if (rep.isNotEmpty() && ! showInfo && replyTimer > 0.0f)
+        {
+            std::vector<std::string> lines;
+            std::string line;
+            for (auto word : juce::StringArray::fromTokens (rep, " ", ""))
+            {
+                const std::string wd = upper (word);
+                if ((int) (line.size() + wd.size() + 1) > 33) { lines.push_back (line); line.clear(); }
+                line += (line.empty() ? "" : " ") + wd;
+            }
+            lines.push_back (line);
+            const int bh = (int) std::min<size_t> (3, lines.size()) * 8 + 4;
+            cv.fillBlend (SX + 6, SY + 45, SW - 12, bh, rgb (10, 6, 20), 0.75f);
+            cv.rect (SX + 6, SY + 45, SW - 12, bh, rgb (61, 242, 255));
+            for (size_t i = 0; i < lines.size() && i < 3; ++i) cv.textShadow (SX + 9, SY + 47 + (int) i * 8, lines[i], rgb (190, 250, 255), cShadow);
+        }
+        const int ksel = (int) proc.apvts.getRawParameterValue ("key")->load();
+        const int k = proc.effectiveKey();
+        std::string kt = k > 0 ? upper (juce::String (keyNamesPt[k - 1])) : std::string ("?");
+        kt = (ksel == 0 ? std::string ("TOM AUTO > ") : std::string ("TOM ")) + kt;
+        drawSelector (rBar.x, rBar.y, rBar.w, kt, true);
+        return;
+    }
 
     // barra inferior
     if (master)
@@ -495,6 +563,8 @@ AutoMixEditor::Hit AutoMixEditor::hitAt (juce::Point<int> p) const
     if (rEq.contains (x, y) && ! proc.isMaster()) return Hit::EqToggle;
     if (rTabTrack.contains (x, y)) return Hit::TabTrack;
     if (rTabMaster.contains (x, y)) return Hit::TabMaster;
+    if (rTabVoice.contains (x, y)) return Hit::TabVoice;
+    if (rBar.contains (x, y) && proc.isVoice()) return x < rBar.x + rBar.w / 2 ? Hit::KeyPrev : Hit::KeyNext;
     if (rGenre.contains (x, y)) return x < rGenre.x + rGenre.w / 2 ? Hit::GenrePrev : Hit::GenreNext;
     if (rBar.contains (x, y) && ! proc.isMaster()) return x < rBar.x + rBar.w / 2 ? Hit::RolePrev : Hit::RoleNext;
     if (inCircle (knobL_x, knob_y, knobR + 2)) return Hit::KnobAmount;
@@ -532,6 +602,9 @@ void AutoMixEditor::mouseDown (const juce::MouseEvent& e)
     {
         case Hit::TabTrack:  setParam ("mode", 0.0f); break;
         case Hit::TabMaster: setParam ("mode", 1.0f); break;
+        case Hit::TabVoice:  setParam ("mode", 2.0f); break;
+        case Hit::KeyPrev:   stepChoice ("key", -1, 0); break;
+        case Hit::KeyNext:   stepChoice ("key", +1, 0); break;
         case Hit::GenrePrev: stepChoice ("genre", -1, master ? 1 : 0); break;
         case Hit::GenreNext: stepChoice ("genre", +1, master ? 1 : 0); break;
         case Hit::RolePrev:  stepChoice ("role", -1, 0); break;

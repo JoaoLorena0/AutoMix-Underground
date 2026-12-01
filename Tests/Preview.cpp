@@ -54,6 +54,15 @@ int main()
     ed->tickForPreview (3);
     shot (*ed, "ui_feliz.png");
 
+    // modo VOZ
+    {
+        auto* m = p.apvts.getParameter ("mode"); m->setValueNotifyingHost (m->convertTo0to1 (2.0f));
+        p.applyVoiceText ("faz a minha voz ficar mais brilhante, com reverb de igreja e autotune forte em la menor");
+        ed->tickForPreview (3);
+        shot (*ed, "ui_voz.png");
+        m->setValueNotifyingHost (m->convertTo0to1 (0.0f));
+        ed->tickForPreview (2);
+    }
     ed->setInfoForPreview (true);
     ed->tickForPreview (1);
     shot (*ed, "ui_info.png");

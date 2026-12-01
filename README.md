@@ -12,6 +12,21 @@ A interface tem estilo PS1, com o **Grave**: um sapinho DJ low poly que dorme, o
 2. Copie a pasta `AutoMix Underground.vst3` para `C:\Program Files\Common Files\VST3\`.
 3. No FL: **Options > Manage plugins > Find more plugins**. O plugin aparece em *Effects*.
 
+## Modo VOZ: escreve o que você quer
+
+Coloque o AutoMix no canal da voz e clique em **VOZ**. Na caixinha, escreva o que quer e aperte Enter. Exemplos:
+
+- `faz a minha voz ficar mais brilhante, com reverb de igreja e autotune forte`
+- `voz mais grave e encorpada, sem autotune, em lá menor`
+- `quero a voz bem colada no beat, com eco e um pouco de dobra`
+- `efeito de rádio, voz seca` · `estilo trap` · `lo-fi` · `drill` · `menos chiado`
+
+Ele entende intensidade ("um pouco", "bem", "muito") e negação ("sem", "menos"). A cadeia é passa-alta, corpo, lama, presença, ar, rádio/lo-fi, de-esser, compressor, saturação, dobra, eco (no BPM do projeto) e reverb. A dobra, o eco e o reverb abaixam enquanto você canta.
+
+**Afinação:** usa o seu Auto-Tune Pro (ou o MAutoPitch / AIR Vocal Tuner, se não tiver o Pro). O tom é detectado sozinho no OUVIR, ou você escolhe na barra de baixo (`TOM AUTO`) ou escreve ("em lá menor").
+
+![Modo VOZ](docs/interface_voz.png)
+
 ## Jeito rápido: só no Master
 
 1. Coloque o AutoMix **só no Master** e clique em **MASTER** na telinha.

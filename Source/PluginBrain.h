@@ -10,6 +10,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Profiles.h"
+#include "VoiceBrain.h"
 #include <string>
 #include <vector>
 
@@ -27,7 +28,7 @@ struct Analysis
 };
 
 // Funcoes abstratas que a cadeia pode precisar
-enum class Fn { Punch, Comp, Air, Saturate, Clip, Width, Denoise, Tame };
+enum class Fn { Punch, Comp, Air, Saturate, Clip, Width, Denoise, Tame, Tune };
 
 inline const char* fnName (Fn f)
 {
@@ -41,6 +42,7 @@ inline const char* fnName (Fn f)
         case Fn::Width:    return "abertura";
         case Fn::Denoise:  return "limpeza de ruido";
         case Fn::Tame:     return "EQ inteligente";
+        case Fn::Tune:     return "afinacao";
     }
     return "?";
 }
@@ -150,6 +152,16 @@ inline std::vector<Need> decideMaster (Genre g, const Analysis& a, float tiltTar
     return out;
 }
 
+// modo VOZ: o que vai antes da cadeia interna (limpeza, afinacao, EQ inteligente)
+inline std::vector<Need> decideVoice (const Analysis& a, const VoiceSettings& v, float tameDepth)
+{
+    std::vector<Need> out;
+    if (a.valid && a.noiseFloorDb > -58.0f) out.push_back ({ Fn::Denoise, 0.5f });
+    if (v.tune > 0.0f) out.push_back ({ Fn::Tune, v.tune });
+    if (tameDepth > 0.0f) out.push_back ({ Fn::Tame, tameDepth });
+    return out;
+}
+
 // ------------------------------------------------------------------ receitas
 // Um ajuste de parametro: sinonimos do nome + valores para cada unidade que o plugin pode exibir.
 struct ParamTarget
@@ -158,6 +170,7 @@ struct ParamTarget
     std::vector<std::string> avoid;      // nomes que NAO podem casar (ex.: "attack" de compressor)
     float db = NAN, pct = NAN, ms = NAN, ratio = NAN, norm = NAN;   // usa o que bater com a unidade
     bool required = true;
+    std::vector<std::string> texts {};   // para parametros de escolha (ex.: tom "C#", escala "Minor")
 };
 
 struct Recipe
@@ -170,7 +183,7 @@ struct Recipe
 };
 
 // amount (0..1) escala os valores "de efeito" (o chamador aplica via lambda abaixo)
-inline std::vector<Recipe> recipeBook (float amt, float thrDb)
+inline std::vector<Recipe> recipeBook (float amt, float thrDb, int keyIndex = 0, float tuneSpeed = 0.5f)
 {
     auto lerp = [amt] (float a, float b) { return a + (b - a) * amt; };
     std::vector<Recipe> book;
@@ -228,6 +241,37 @@ inline std::vector<Recipe> recipeBook (float amt, float thrDb)
         { { "delay", "time" }, {}, NAN, NAN, lerp (4, 12), NAN, lerp (0.1f, 0.25f), true },
         { { "mix", "dry/wet" }, {}, NAN, lerp (20, 45), NAN, NAN, lerp (0.2f, 0.45f), false },
     } });
+
+    // AFINACAO (tom/escala por texto; velocidade conforme o pedido: robotico = rapido)
+    {
+        std::vector<std::string> keyTxt, scaleTxt;
+        if (keyIndex >= 1)
+        {
+            static const char* sharp[12] = { "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b" };
+            static const char* flat[12]  = { "c", "db", "d", "eb", "e", "f", "gb", "g", "ab", "a", "bb", "b" };
+            const int pc = (keyIndex - 1) % 12;
+            keyTxt = { sharp[pc], flat[pc], std::string (sharp[pc]) + "/" + flat[pc], std::string (flat[pc]) + "/" + sharp[pc] };
+            scaleTxt = keyIndex > 12 ? std::vector<std::string> { "minor", "menor", "min" } : std::vector<std::string> { "major", "maior", "maj" };
+        }
+        const float speedMs = 50.0f * (1.0f - tuneSpeed);           // 0 ms = robotico
+        ParamTarget key { { "key" }, { "auto" }, NAN, NAN, NAN, NAN, NAN, false, keyTxt };
+        ParamTarget scale { { "scale" }, {}, NAN, NAN, NAN, NAN, NAN, false, scaleTxt };
+        book.push_back ({ Fn::Tune, "Auto-Tune Pro", { "auto-tune pro" }, 10, {
+            { { "retune speed", "retune" }, {}, NAN, NAN, speedMs, NAN, speedMs / 400.0f, true },
+            { { "humanize" }, {}, NAN, 30.0f * (1.0f - tuneSpeed), NAN, NAN, 0.3f * (1.0f - tuneSpeed), false },
+            { { "flex" }, {}, NAN, 25.0f * (1.0f - tuneSpeed), NAN, NAN, 0.25f * (1.0f - tuneSpeed), false },
+            key, scale,
+        } });
+        book.push_back ({ Fn::Tune, "MAutoPitch", { "mautopitch" }, 6, {
+            { { "speed" }, {}, NAN, 40.0f + 60.0f * tuneSpeed, NAN, NAN, 0.4f + 0.6f * tuneSpeed, true },
+            { { "depth" }, {}, NAN, lerp (60, 100), NAN, NAN, lerp (0.6f, 1.0f), false },
+            key, scale,
+        } });
+        book.push_back ({ Fn::Tune, "AIR Vocal Tuner", { "air vocal tuner" }, 5, {
+            { { "speed", "retune" }, {}, NAN, 40.0f + 60.0f * tuneSpeed, speedMs, NAN, 0.4f + 0.6f * tuneSpeed, true },
+            key, scale,
+        } });
+    }
 
     // EQ INTELIGENTE
     book.push_back ({ Fn::Tame, "soothe2", { "soothe2", "soothe" }, 10, {
@@ -318,6 +362,21 @@ inline bool applyRecipe (juce::AudioProcessor& p, const Recipe& rc, juce::String
         if (prm == nullptr)
         {
             if (t.required) { log << rc.label << ": nao achei o parametro '" << t.names.front() << "'\n"; return false; }
+            continue;
+        }
+        if (! t.texts.empty())
+        {
+            // parametro de escolha: procura o passo cujo texto bate
+            const int steps = std::max (2, prm->getNumSteps());
+            bool found = false;
+            for (int i = 0; i < steps && ! found && steps <= 512; ++i)
+            {
+                const float nv = (float) i / (float) (steps - 1);
+                const auto txt = lowerStr (prm->getText (nv, 64).trim());
+                for (const auto& cand : t.texts)
+                    if (txt == cand || (cand.size() > 1 && txt.rfind (cand + " ", 0) == 0)) { prm->setValueNotifyingHost (nv); found = true; break; }
+            }
+            log << "  " << prm->getName (64) << (found ? " = " + prm->getCurrentValueAsText() : juce::String (" (nao achei a opcao)")) << "\n";
             continue;
         }
         bool useNorm = false;

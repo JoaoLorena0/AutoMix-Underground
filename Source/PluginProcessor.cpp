@@ -17,7 +17,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoMixProcessor::createLayo
 {
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout l;
-    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "mode", 1 }, "Modo", StringArray { "Faixa", "Master" }, 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "mode", 1 }, "Modo", StringArray { "Faixa", "Master", "Voz" }, 0));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "role", 1 }, "Instrumento", toArray (roleNames, (int) Role::Count), 0));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "genre", 1 }, "Genero", toArray (genreNames, (int) Genre::Count), 0));
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "amount", 1 }, "Intensidade", NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
@@ -27,6 +27,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoMixProcessor::createLayo
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "active", 1 }, "Processamento ativo", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "external", 1 }, "Usar meus plugins", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "smarteq", 1 }, "EQ inteligente", true));
+    {
+        StringArray keys { "Automatico" };
+        for (int i = 0; i < 24; ++i) keys.add (keyNamesPt[i]);
+        l.add (std::make_unique<AudioParameterChoice> (ParameterID { "key", 1 }, "Tom", keys, 0));
+    }
     return l;
 }
 
@@ -43,6 +48,8 @@ AutoMixProcessor::AutoMixProcessor()
     pActive = apvts.getRawParameterValue ("active");
     pExternal = apvts.getRawParameterValue ("external");
     pSmartEq = apvts.getRawParameterValue ("smarteq");
+    pKey = apvts.getRawParameterValue ("key");
+    voiceSet = voiceDefaults (Genre::TrapExp);
     slotIndex = SharedBus::get().acquire();
     startTimer (300);
 }
@@ -64,7 +71,8 @@ bool AutoMixProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
     return layouts.getMainInputChannelSet() == out;
 }
 
-bool AutoMixProcessor::isMaster() const { return pMode->load() > 0.5f; }
+bool AutoMixProcessor::isMaster() const { return (int) std::lround (pMode->load()) == 1; }
+bool AutoMixProcessor::isVoice() const  { return (int) std::lround (pMode->load()) == 2; }
 
 void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
@@ -110,6 +118,7 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     cfgKey = -1;
     scratch.setSize (2, maxBlock, false, true, true);
     tamer.prepare (sr, nch);
+    voice.prepare (sr, maxBlock);
     mTamer.prepare (sr, nch);
     mband.prepare (sr);
     mSubSplit.reset(); mHarmEnv = 0.0f;
@@ -217,6 +226,7 @@ void AutoMixProcessor::finishLearn()
     L.valid = true;
     L.inputLufs = (float) lufs;
     L.detectedRole = (int) roleFromSpectrum (db, crest, dynFrac);
+    L.detectedKey = detectKey (spectrum.chroma);
     L.crest = crest;
     L.dynFrac = dynFrac;
     L.corr = (sLL > 0 && sRR > 0) ? (float) (sLR / std::sqrt (sLL * sRR)) : 1.0f;
@@ -252,6 +262,7 @@ void AutoMixProcessor::finishLearn()
     const bool master = isMaster();
     const Genre g = effectiveGenre();
     Role r = (Role) (int) pRole->load();
+    if (isVoice()) r = Role::Vocal;
     if (r == Role::Auto) r = (Role) nameRole.load();
     if (r == Role::Auto) r = (Role) L.detectedRole;
 
@@ -259,6 +270,7 @@ void AutoMixProcessor::finishLearn()
         L.gainDb = juce::jlimit (-24.0f, 24.0f, genreProfiles[(int) g].targetLufs - (float) lufs);
     else
         L.gainDb = juce::jlimit (-30.0f, 24.0f, trackTargetLufs (r, g) - (float) lufs);
+    if (isVoice()) r = Role::Vocal;
 
     // Inclinacao espectral (regressao linear 100 Hz - 10 kHz)
     {
@@ -350,7 +362,7 @@ void AutoMixProcessor::updateConfig (int numCh)
     const Role r = effectiveRole();
     const Genre g = effectiveGenre();
     const int amt = (int) std::lround (pAmount->load());
-    const juce::int64 key = (master ? 1 : 0) | ((juce::int64) r << 1) | ((juce::int64) g << 6) | ((juce::int64) amt << 11)
+    const juce::int64 key = (master ? 1 : 0) | (isVoice() ? ((juce::int64) 1 << 40) : 0) | ((juce::int64) (voiceVersion.load() & 0xffff) << 44) | ((juce::int64) r << 1) | ((juce::int64) g << 6) | ((juce::int64) amt << 11)
                            | ((juce::int64) numCh << 18) | ((juce::int64) (unsigned) learnedVersion.load() << 21);
     if (key == cfgKey) return;
     cfgKey = key;
@@ -396,12 +408,12 @@ void AutoMixProcessor::updateConfig (int numCh)
         }
         harmHp1.highPass (sr, 150.0, 0.5412); harmHp2.highPass (sr, 150.0, 1.3066);
 
-        const bool voice = (r == Role::Vocal || r == Role::BackVox);
-        if (rap && voice) presence.peak (sr, 3800.0, 1.0, (r == Role::Vocal ? 2.0 : 1.0) * amount);
+        const bool isVoxRole = (r == Role::Vocal || r == Role::BackVox);
+        if (rap && isVoxRole) presence.peak (sr, 3800.0, 1.0, (r == Role::Vocal ? 2.0 : 1.0) * amount);
         else presence.setIdentity();
-        vocSatMix = (rap && voice) ? 0.22f * amount : 0.0f;
+        vocSatMix = (rap && isVoxRole) ? 0.22f * amount : 0.0f;
         slapMix = 0.0f;
-        if (rap && voice)
+        if (rap && isVoxRole)
         {
             // slapback curto: voz "dentro" do beat sem lavar com reverb
             double ms = r == Role::Vocal ? 105.0 : 150.0;
@@ -415,6 +427,14 @@ void AutoMixProcessor::updateConfig (int numCh)
 
         tameDepth = tameDepthFor (r, g) * amount;
         { float lo, hi; tameRangeFor (r, lo, hi); tamer.setRange (lo, hi); tamer.setDepth (tameDepth); }
+        if (isVoice())
+        {
+            const auto vs = voiceSettings();
+            voice.set (vs, hostBpm, amount);
+            curTarget = target + vs.levelDb;
+            rp.publishVocal = true;
+            presence.setIdentity(); vocSatMix = 0.0f; slapMix = 0.0f; harmAmt = 0.0f;   // a cadeia de voz cuida disso
+        }
 
         const bool transient = (r == Role::Kick || r == Role::Snare || r == Role::Perc || r == Role::Hats);
         const float thr = target + (transient ? 9.0f : 5.0f);
@@ -484,6 +504,7 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // instrumento efetivo
     int r = (int) pRole->load();
+    if (isVoice()) r = (int) Role::Vocal;
     if (r == 0) r = nameRole.load();
     if (r == 0) { const juce::SpinLock::ScopedLockType sl (learnedLock); r = learned.detectedRole; }
     if (r == 0) r = (int) Role::Other;
@@ -507,7 +528,8 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const bool ext = pExternal->load() > 0.5f;
         const bool seq = pSmartEq->load() > 0.5f;
         const juce::int64 ck = (master ? 1 : 0) | ((juce::int64) r << 1) | ((juce::int64) g << 6) | ((juce::int64) (ext ? 1 : 0) << 11)
-                             | ((juce::int64) (seq ? 1 : 0) << 12) | ((juce::int64) (unsigned) learnedVersion.load() << 13);
+                             | ((juce::int64) (seq ? 1 : 0) << 12) | ((juce::int64) (unsigned) (learnedVersion.load() & 0xffff) << 13)
+                             | ((juce::int64) (voiceVersion.load() & 0xffff) << 30) | ((juce::int64) effectiveKey() << 46) | (isVoice() ? ((juce::int64) 1 << 52) : 0);
         if (ck != chainKey) { chainKey = ck; chainDirty = true; }
     }
     if (wantMeterReset.exchange (false)) meterOut.resetIntegrated();
@@ -552,6 +574,7 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     }
 
     if (master) processMaster (buffer);
+    else if (isVoice()) processVoice (buffer);
     else        processTrack (buffer);
     dispPeak = buffer.getMagnitude (0, n);
 }
@@ -711,6 +734,113 @@ void AutoMixProcessor::processTrack (juce::AudioBuffer<float>& buffer)
     dispDuck = maxDuck;
     dispShort = (float) meterOut.shortTermLufs();
     if (++dispCounter % 20 == 0) dispIntegrated = (float) meterOut.integratedLufs();
+}
+
+void AutoMixProcessor::processVoice (juce::AudioBuffer<float>& buffer)
+{
+    auto& bus = SharedBus::get();
+    const int n = buffer.getNumSamples();
+    const bool stereo = buffer.getNumChannels() > 1;
+    float* L = buffer.getWritePointer (0);
+    float* R = stereo ? buffer.getWritePointer (1) : nullptr;
+
+    // afinacao/limpeza (plugins seus) primeiro: o Auto-Tune precisa da voz crua
+    runChain (buffer);
+
+    Learned Lc = learnedCopy();
+    const float targetGain = dbToGain (Lc.valid ? Lc.gainDb : 0.0f);
+    const float targetPost = dbToGain ((Lc.valid ? Lc.calibTrimDb : 0.0f) + pTrim->load());
+    for (int i = 0; i < n; ++i)
+    {
+        smoothGain = targetGain + 0.9995f * (smoothGain - targetGain);
+        L[i] *= smoothGain;
+        if (stereo) R[i] *= smoothGain;
+        const float mono = stereo ? 0.5f * (L[i] + R[i]) : L[i];
+        vocalEnv.process (std::fabs (vocalDetLp.process (vocalDetHp.process (mono, 0), 0)));
+    }
+
+    voice.process (L, R, n);
+
+    if (internalTamerActive()) { tamer.process (L, R, n); dispTame = tamer.lastReductionDb; }
+    else dispTame = 0.0f;
+
+    for (int i = 0; i < n; ++i)
+    {
+        smoothPost = targetPost + 0.9995f * (smoothPost - targetPost);
+        L[i] *= smoothPost;
+        if (stereo) R[i] *= smoothPost;
+        meterOut.push (L[i], stereo ? R[i] : L[i], stereo);
+    }
+
+    // avisa os outros canais que a voz esta cantando (eles abrem espaco em 1.5-5 kHz)
+    if (slotIndex >= 0)
+    {
+        const float edb = gainToDb (vocalEnv.v);
+        vocalPeakDb = std::max (edb, vocalPeakDb - 0.5f * (float) n / (float) sr);
+        bus.slot (slotIndex).vocalEnv = juce::jlimit (0.0f, 1.0f, (edb - (vocalPeakDb - 20.0f)) / 14.0f);
+        bus.slot (slotIndex).kickEnv = 0.0f;
+    }
+
+    if (Lc.valid && ! Lc.calibDone && meterOut.activeBlocks() >= 60)
+    {
+        const double out = meterOut.integratedLufs();
+        {
+            const juce::SpinLock::ScopedLockType sl (learnedLock);
+            if (out > -70.0) learned.calibTrimDb += juce::jlimit (-8.0f, 8.0f, curTarget.load() - (float) out);
+            learned.calibDone = true;
+        }
+        meterOut.resetIntegrated();
+    }
+
+    dispGr = voice.deessDb;
+    dispDuck = 0.0f;
+    dispShort = (float) meterOut.shortTermLufs();
+    if (++dispCounter % 20 == 0) dispIntegrated = (float) meterOut.integratedLufs();
+}
+
+VoiceSettings AutoMixProcessor::voiceSettings() const
+{
+    const juce::SpinLock::ScopedLockType sl (voiceLock);
+    return voiceSet;
+}
+
+juce::String AutoMixProcessor::voiceReply() const
+{
+    const juce::SpinLock::ScopedLockType sl (voiceLock);
+    return voiceReplyText;
+}
+
+int AutoMixProcessor::effectiveKey() const
+{
+    const int k = (int) std::lround (pKey->load());
+    if (k > 0) return k;
+    const juce::SpinLock::ScopedLockType sl (learnedLock);
+    return learned.detectedKey;
+}
+
+juce::String AutoMixProcessor::applyVoiceText (const juce::String& text)
+{
+    const auto res = applyVoiceCommand (text.toStdString(), voiceSettings(), effectiveGenre());
+    juce::String reply;
+    if (res.changes.empty())
+        reply = "Nao entendi. Tenta: mais brilho, mais grave, autotune forte, reverb de igreja, eco, voz colada no beat, radio, em la menor...";
+    else
+    {
+        reply = "Feito: ";
+        for (size_t i = 0; i < res.changes.size(); ++i) reply << (i ? ", " : "") << juce::String (res.changes[i]);
+        reply << ".";
+    }
+    {
+        const juce::SpinLock::ScopedLockType sl (voiceLock);
+        voiceSet = res.settings;
+        voiceCmd = text;
+        voiceReplyText = reply;
+    }
+    if (res.keyIndex >= 0)
+        if (auto* p = apvts.getParameter ("key")) p->setValueNotifyingHost (p->convertTo0to1 ((float) res.keyIndex));
+    voiceVersion.fetch_add (1);
+    chainDirty = true;
+    return reply;
 }
 
 void AutoMixProcessor::processMaster (juce::AudioBuffer<float>& buffer)
@@ -954,7 +1084,8 @@ void AutoMixProcessor::rebuildChainNow()
     std::vector<Need> needs;
     if (pExternal->load() > 0.5f)
         needs = master ? decideMaster (g, a, tiltTargetBands (genreProfiles[(int) g]))
-                       : decideChain (r, g, a, pSmartEq->load() > 0.5f ? tameDepthFor (r, g) : 0.0f);
+              : isVoice() ? decideVoice (a, voiceSettings(), pSmartEq->load() > 0.5f ? tameDepthFor (Role::Vocal, g) : 0.0f)
+                          : decideChain (r, g, a, pSmartEq->load() > 0.5f ? tameDepthFor (r, g) : 0.0f);
 
     if (needs.empty())
     {
@@ -985,7 +1116,7 @@ void AutoMixProcessor::rebuildChainNow()
     const float thr = curTarget.load() + 4.0f;
     for (const auto& need : needs)
     {
-        auto book = recipeBook (juce::jlimit (0.0f, 1.0f, need.amount * amt), thr);
+        auto book = recipeBook (juce::jlimit (0.0f, 1.0f, need.amount * amt), thr, effectiveKey(), voiceSettings().tuneSpeed);
         std::stable_sort (book.begin(), book.end(), [] (const Recipe& x, const Recipe& y) { return x.priority > y.priority; });
         bool done = false;
         for (const auto& rc : book)
@@ -1079,7 +1210,17 @@ juce::String AutoMixProcessor::statusText() const
     if (amLearning) return "Ouvindo... toque a musica (ou o trecho mais cheio) e aperte PARAR.";
     if (! L.valid) return "Ainda nao ouviu a musica. Aperte OUVIR, toque a musica e depois aperte PARAR.";
 
-    if (isMaster())
+    if (isVoice())
+    {
+        const auto vs = voiceSettings();
+        const int k = effectiveKey();
+        s << "Voz: entrada " << juce::String (L.inputLufs, 1) << " LUFS, ganho " << juce::String (L.gainDb + L.calibTrimDb, 1) << " dB\n";
+        s << "Tom: " << (k > 0 ? juce::String (keyNamesPt[k - 1]) : juce::String ("?")) << ((int) std::lround (pKey->load()) == 0 ? " (detectado)" : "") << "\n";
+        s << "Afinacao " << juce::String ((int) (vs.tune * 100)) << "% | reverb " << juce::String ((int) (vs.reverb * 100)) << "% | eco " << juce::String ((int) (vs.delay * 100))
+          << "% | dobra " << juce::String ((int) (vs.width * 100)) << "%\n";
+        s << (L.calibDone ? "Calibrado." : "Calibrando volume... deixe tocar.");
+    }
+    else if (isMaster())
     {
         s << "Entrada medida: " << juce::String (L.inputLufs, 1) << " LUFS  |  ganho: " << juce::String (L.gainDb + L.calibTrimDb, 1) << " dB\n";
         s << "EQ de referencia: ";
@@ -1138,6 +1279,16 @@ void AutoMixProcessor::getStateInformation (juce::MemoryBlock& destData)
     e->setAttribute ("noise", L.noiseFloorDb);
     e->setAttribute ("harm", L.harmRatioDb);
     for (int b = 0; b < 9; ++b) e->setAttribute ("eq" + juce::String (b), L.eqGain[b]);
+    e->setAttribute ("key", L.detectedKey);
+    {
+        const auto v = voiceSettings();
+        auto* ve = xml->createNewChildElement ("Voice");
+        const float vals[] = { v.hpf, v.body, v.mud, v.presence, v.air, v.deess, v.comp, v.sat, v.width, v.delay, v.delayBeats, v.reverb, v.room, v.tune, v.tuneSpeed, v.telephone, v.lofi, v.levelDb };
+        juce::StringArray a; for (float f : vals) a.add (juce::String (f, 4));
+        ve->setAttribute ("v", a.joinIntoString (","));
+        ve->setAttribute ("cmd", voiceCmd);
+        ve->setAttribute ("reply", voiceReply());
+    }
     copyXmlToBinary (*xml, destData);
 }
 
@@ -1170,7 +1321,24 @@ void AutoMixProcessor::setStateInformation (const void* data, int sizeInBytes)
         L.noiseFloorDb = (float) e->getDoubleAttribute ("noise", -120.0);
         L.harmRatioDb = (float) e->getDoubleAttribute ("harm", -10.0);
         for (int b = 0; b < 9; ++b) L.eqGain[b] = (float) e->getDoubleAttribute ("eq" + juce::String (b));
+        L.detectedKey = juce::jlimit (0, 24, e->getIntAttribute ("key"));
         xml->removeChildElement (e, true);
+    }
+    if (auto* ve = xml->getChildByName ("Voice"))
+    {
+        auto a = juce::StringArray::fromTokens (ve->getStringAttribute ("v"), ",", "");
+        if (a.size() >= 18)
+        {
+            VoiceSettings v;
+            float* f[] = { &v.hpf, &v.body, &v.mud, &v.presence, &v.air, &v.deess, &v.comp, &v.sat, &v.width, &v.delay, &v.delayBeats, &v.reverb, &v.room, &v.tune, &v.tuneSpeed, &v.telephone, &v.lofi, &v.levelDb };
+            for (int i = 0; i < 18; ++i) *f[i] = a[i].getFloatValue();
+            const juce::SpinLock::ScopedLockType sl (voiceLock);
+            voiceSet = v;
+            voiceCmd = ve->getStringAttribute ("cmd");
+            voiceReplyText = ve->getStringAttribute ("reply");
+        }
+        xml->removeChildElement (ve, true);
+        voiceVersion.fetch_add (1);
     }
     if (xml->hasTagName (apvts.state.getType()))
         apvts.replaceState (juce::ValueTree::fromXml (*xml));

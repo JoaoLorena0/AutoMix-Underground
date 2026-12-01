@@ -570,6 +570,78 @@ int main()
         CHECK (finiteBuf (b), "audio valido");
     }
 
+
+    std::printf ("\n[modo VOZ: comandos em texto]\n");
+    {
+        const auto def = voiceDefaults (Genre::TrapExp);
+        auto r1 = applyVoiceCommand ("faz a minha voz ficar mais brilhante, com reverb de igreja e autotune forte", def, Genre::TrapExp);
+        CHECK (r1.settings.air > def.air + 1.5f && r1.settings.reverb >= 0.3f && r1.settings.room > 0.9f, "brilho + reverb de igreja (ar %.1f dB, reverb %.2f, sala %.2f)", r1.settings.air, r1.settings.reverb, r1.settings.room);
+        CHECK (r1.settings.tune > 0.7f && r1.settings.tuneSpeed > 0.9f, "autotune forte = robotico (afinacao %.2f, velocidade %.2f)", r1.settings.tune, r1.settings.tuneSpeed);
+        auto r2 = applyVoiceCommand ("voz mais grave e encorpada, sem autotune, em lá menor", r1.settings, Genre::TrapExp);
+        CHECK (r2.settings.body > r1.settings.body && r2.settings.tune == 0.0f, "mais grave e sem autotune (corpo %.1f dB)", r2.settings.body);
+        CHECK (r2.keyIndex == 1 + 9 + 12, "\"em la menor\" -> %s", r2.keyIndex > 0 ? keyNamesPt[r2.keyIndex - 1] : "nada");
+        auto r3 = applyVoiceCommand ("quero a voz do beat bem colada, com eco e um pouco de dobra", def, Genre::TrapExp);
+        CHECK (r3.keyIndex < 0, "\"voz do beat\" nao vira tom de Do");
+        CHECK (r3.settings.delay > def.delay && r3.settings.width > 0.1f && r3.settings.width < 0.4f, "colada + eco + um pouco de dobra (eco %.2f, dobra %.2f)", r3.settings.delay, r3.settings.width);
+        auto r4 = applyVoiceCommand ("efeito de rádio, voz seca", def, Genre::TrapExp);
+        CHECK (r4.settings.telephone > 0.5f && r4.settings.reverb == 0.0f && r4.settings.delay == 0.0f, "radio + voz seca");
+        auto r5 = applyVoiceCommand ("blablabla", def, Genre::TrapExp);
+        CHECK (r5.changes.empty(), "pedido sem sentido nao muda nada");
+
+        // deteccao de tom: arpejo de La menor
+        SpectrumLearner sl; sl.prepare (FS);
+        std::vector<float> fb ((size_t) SpectrumLearner::size * 2);
+        juce::dsp::FFT f (SpectrumLearner::order);
+        const double notes[] = { 220.0, 261.63, 329.63, 440.0, 293.66, 349.23, 220.0, 164.81, 246.94, 196.0 };
+        for (int i = 0; i < (int) FS * 10; ++i)
+        {
+            const double fr = notes[(i / (int) (FS * 0.5)) % 10];
+            const float x = 0.3f * (float) (std::sin (2 * kPi * fr * i / FS) + 0.4 * std::sin (4 * kPi * fr * i / FS));
+            if (sl.push (x)) { sl.takeFrame (fb.data()); f.performFrequencyOnlyForwardTransform (fb.data(), true); sl.accumulate (fb.data()); }
+        }
+        const int k = detectKey (sl.chroma);
+        CHECK (k == 22 || k == 1, "tom detectado de um arpejo em La menor: %s", k > 0 ? keyNamesPt[k - 1] : "?");
+
+        // cadeia de voz: audio valido, de-esser age, reverb deixa cauda
+        VoiceChain vc; vc.prepare (FS, BLOCK);
+        VoiceSettings vs = r1.settings; vs.deess = 1.0f;
+        vc.set (vs, 140.0, 1.0f);
+        std::vector<float> L ((size_t) FS * 3, 0.0f), R;
+        std::mt19937 rg (5); std::normal_distribution<float> nd (0.0f, 0.2f);
+        Biquad hp; hp.highPass (FS, 7000.0);
+        for (int i = 0; i < (int) FS * 2; ++i) L[(size_t) i] = 0.2f * (float) std::sin (2 * kPi * 200.0 * i / FS) + (i % 24000 < 3000 ? hp.process (nd (rg), 0) * 2.0f : 0.0f);
+        R = L;
+        float maxDe = 0;
+        for (int i = 0; i < (int) L.size(); i += BLOCK) { const int n = std::min (BLOCK, (int) L.size() - i); vc.process (L.data() + i, R.data() + i, n); maxDe = std::max (maxDe, vc.deessDb); }
+        bool fin = true; for (float x : L) fin = fin && std::isfinite (x);
+        double tail = 0; for (int i = (int) (FS * 2.2); i < (int) (FS * 2.6); ++i) tail += L[(size_t) i] * L[(size_t) i];
+        CHECK (fin, "cadeia de voz: audio valido");
+        CHECK (maxDe > 3.0f, "de-esser segurou o 's' em %.1f dB", maxDe);
+        CHECK (tail > 1e-6, "reverb de igreja deixa cauda depois da voz parar");
+
+        // processador no modo VOZ: aprende, calibra e chega no alvo
+        AutoMixProcessor vp;
+        setChoice (vp, "mode", 2);
+        setChoice (vp, "genre", (int) Genre::TrapExp);
+        vp.setPlayConfigDetails (2, 2, FS, BLOCK);
+        vp.prepareToPlay (FS, BLOCK);
+        vp.applyVoiceText ("autotune forte, eco, voz colada");
+        Synth sv; juce::AudioBuffer<float> b (2, BLOCK); LoudnessMeter lm; lm.prepare (FS); lm.setCollect (true);
+        auto runV = [&] (double secs, bool meas)
+        {
+            for (int kb = 0; kb < (int) (secs * FS / BLOCK); ++kb)
+            {
+                for (int i = 0; i < BLOCK; ++i) { const float x = sv.vocal (kb * (double) BLOCK / FS + i / FS); b.setSample (0, i, x); b.setSample (1, i, x); }
+                vp.processBlock (b, midi);
+                if (meas) for (int i = 0; i < BLOCK; ++i) lm.push (b.getSample (0, i), b.getSample (1, i), true);
+            }
+        };
+        vp.toggleGlobalLearn(); runV (6.0, false); vp.toggleGlobalLearn(); runV (14.0, false); runV (8.0, true);
+        CHECK (vp.effectiveRole() == Role::Vocal, "modo VOZ trata o canal como vocal");
+        CHECK (std::fabs (lm.integratedLufs() - vp.targetLufs()) < 1.5, "voz em %.1f LUFS (alvo %.1f)", lm.integratedLufs(), vp.targetLufs());
+        CHECK (vp.voiceReply().startsWith ("Feito"), "resposta do sapinho: %s", vp.voiceReply().toRawUTF8());
+    }
+
     std::printf ("\n[cadeia de plugins externos]\n");
     {
         // faixa com um plugin externo que sobe 6 dB: a calibracao tem que compensar

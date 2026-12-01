@@ -6,6 +6,7 @@
 #include "Profiles.h"
 #include "SharedBus.h"
 #include "PluginBrain.h"
+#include "VoiceChain.h"
 
 namespace amu
 {
@@ -28,6 +29,7 @@ struct Learned
     float crest = 0.0f, dynFrac = 0.0f, highFrac = 0.0f, corr = 1.0f, noiseFloorDb = -120.0f;
     float harmRatioDb = -10.0f;    // energia 150-1500 Hz vs abaixo de 100 Hz (808 puro = bem negativo)
     float eqGain[9] {};            // EQ de referencia do master (dB por banda)
+    int   detectedKey = 0;         // 1..24 (tom detectado na analise), 0 = nao detectado
 };
 
 // plugins do usuario carregados dentro do AutoMix
@@ -78,6 +80,13 @@ public:
     int  instanceCount() const { return SharedBus::get().countInstances(); }
 
     bool  isMaster() const;
+    bool  isVoice() const;
+    // modo VOZ
+    juce::String applyVoiceText (const juce::String& text);   // message thread
+    juce::String voiceReply() const;
+    VoiceSettings voiceSettings() const;
+    int effectiveKey() const;      // 1..24 ou 0
+    float deessDb() const { return voice.deessDb; }
     Role  effectiveRole() const { return (Role) effRole.load(); }
     Genre effectiveGenre() const { return (Genre) effGenre.load(); }
     float targetLufs() const { return curTarget.load(); }
@@ -111,6 +120,7 @@ private:
     void updateConfig (int numCh);
     void processTrack (juce::AudioBuffer<float>&);
     void processMaster (juce::AudioBuffer<float>&);
+    void processVoice (juce::AudioBuffer<float>&);
     float trackTargetLufs (Role r, Genre g) const;
     Role  roleFromSpectrum (const std::array<float, SpectrumLearner::numBands>& db, float crest, float dynFrac) const;
 
@@ -194,6 +204,13 @@ private:
     std::atomic<float>* pActive = nullptr;
     std::atomic<float>* pExternal = nullptr;
     std::atomic<float>* pSmartEq = nullptr;
+    std::atomic<float>* pKey = nullptr;
+
+    VoiceChain voice;
+    VoiceSettings voiceSet;
+    juce::String voiceCmd, voiceReplyText;
+    mutable juce::SpinLock voiceLock;
+    std::atomic<int> voiceVersion { 0 };
 
     std::unique_ptr<HostedChain> chain;
     juce::SpinLock chainLock;
