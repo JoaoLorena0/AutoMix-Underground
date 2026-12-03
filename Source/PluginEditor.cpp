@@ -451,10 +451,25 @@ void AutoMixEditor::drawHud()
     cv.textShadow (mx - 2, my + mh + 2, "LU", cText, cShadow);
 
     // knobs
-    const float amount = proc.apvts.getRawParameterValue ("amount")->load() / 100.0f;
-    const float trim = (proc.apvts.getRawParameterValue ("trim")->load() + 12.0f) / 24.0f;
-    drawKnob (knobL_x, knob_y, "INTENS", amount);
-    drawKnob (knobR_x, knob_y, "AJUSTE", trim);
+    if (vmode)
+    {   // na VOZ os knobs viram pitch e formante (-12..+12 semitons)
+        const float ps = proc.pitchSt(), fs = proc.formantSt();
+        auto lbl = [] (const char* p, float v)
+        {
+            if (std::fabs (v) < 0.05f) return std::string (p);
+            char b[16]; std::snprintf (b, sizeof b, std::fabs (v - std::round (v)) < 0.05f ? "%s%+.0f" : "%s%+.1f", p[0] == 'P' ? "P" : "F", v);
+            return std::string (b);
+        };
+        drawKnob (knobL_x, knob_y, lbl ("PITCH", ps).c_str(), (ps + 12.0f) / 24.0f);
+        drawKnob (knobR_x, knob_y, lbl ("FORMA", fs).c_str(), (fs + 12.0f) / 24.0f);
+    }
+    else
+    {
+        const float amount = proc.apvts.getRawParameterValue ("amount")->load() / 100.0f;
+        const float trim = (proc.apvts.getRawParameterValue ("trim")->load() + 12.0f) / 24.0f;
+        drawKnob (knobL_x, knob_y, "INTENS", amount);
+        drawKnob (knobR_x, knob_y, "AJUSTE", trim);
+    }
 
     // leitura central
     std::string read = (shownShort > -59.0f ? fmt1 (shownShort) : std::string ("--")) + " / " + fmt1 (tgt) + " LUFS";
@@ -572,6 +587,13 @@ AutoMixEditor::Hit AutoMixEditor::hitAt (juce::Point<int> p) const
     return Hit::None;
 }
 
+AutoMixEditor::KnobSpec AutoMixEditor::knobSpec (Hit h) const
+{
+    const bool left = h == Hit::KnobAmount;
+    if (proc.isVoice()) return left ? KnobSpec { "pitch", -12.0f, 12.0f, 0.0f, 1.0f } : KnobSpec { "formant", -12.0f, 12.0f, 0.0f, 1.0f };
+    return left ? KnobSpec { "amount", 0.0f, 100.0f, 100.0f, 5.0f } : KnobSpec { "trim", -12.0f, 12.0f, 0.0f, 0.5f };
+}
+
 void AutoMixEditor::setParam (const char* id, float value)
 {
     if (auto* prm = proc.apvts.getParameter (id))
@@ -612,7 +634,8 @@ void AutoMixEditor::mouseDown (const juce::MouseEvent& e)
         case Hit::KnobAmount:
         case Hit::KnobTrim:
         {
-            const char* id = pressed == Hit::KnobAmount ? "amount" : "trim";
+            dragSpec = knobSpec (pressed);
+            const char* id = dragSpec.id;
             dragStartValue = proc.apvts.getRawParameterValue (id)->load();
             dragStartY = e.getPosition().y;
             proc.apvts.getParameter (id)->beginChangeGesture();
@@ -636,37 +659,34 @@ void AutoMixEditor::mouseDown (const juce::MouseEvent& e)
 void AutoMixEditor::mouseDrag (const juce::MouseEvent& e)
 {
     if (pressed != Hit::KnobAmount && pressed != Hit::KnobTrim) return;
-    const bool amt = pressed == Hit::KnobAmount;
-    const float range = amt ? 100.0f : 24.0f;
-    const float lo = amt ? 0.0f : -12.0f, hi = amt ? 100.0f : 12.0f;
-    const float v = juce::jlimit (lo, hi, dragStartValue + (float) (dragStartY - e.getPosition().y) / 200.0f * range);
-    auto* prm = proc.apvts.getParameter (amt ? "amount" : "trim");
+    const auto& k = dragSpec;
+    float v = juce::jlimit (k.lo, k.hi, dragStartValue + (float) (dragStartY - e.getPosition().y) / 200.0f * (k.hi - k.lo));
+    if (std::string (k.id) == "pitch" || std::string (k.id) == "formant")
+        if (! e.mods.isShiftDown()) v = std::round (v);   // semitons inteiros (Shift = ajuste fino)
+    auto* prm = proc.apvts.getParameter (k.id);
     prm->setValueNotifyingHost (prm->convertTo0to1 (v));
 }
 
 void AutoMixEditor::mouseUp (const juce::MouseEvent&)
 {
     if (pressed == Hit::KnobAmount || pressed == Hit::KnobTrim)
-        proc.apvts.getParameter (pressed == Hit::KnobAmount ? "amount" : "trim")->endChangeGesture();
+        proc.apvts.getParameter (dragSpec.id)->endChangeGesture();
     pressed = Hit::None;
 }
 
 void AutoMixEditor::mouseDoubleClick (const juce::MouseEvent& e)
 {
     const auto h = hitAt ((e.getPosition().toFloat() / (float) SCALE).toInt());
-    if (h == Hit::KnobAmount) setParam ("amount", 100.0f);
-    if (h == Hit::KnobTrim) setParam ("trim", 0.0f);
+    if (h == Hit::KnobAmount || h == Hit::KnobTrim) { const auto k = knobSpec (h); setParam (k.id, k.def); }
 }
 
 void AutoMixEditor::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     const auto h = hitAt ((e.getPosition().toFloat() / (float) SCALE).toInt());
     if (h != Hit::KnobAmount && h != Hit::KnobTrim) return;
-    const bool amt = h == Hit::KnobAmount;
-    const char* id = amt ? "amount" : "trim";
-    const float step = (w.deltaY > 0 ? 1.0f : -1.0f) * (amt ? 5.0f : 0.5f);
-    const float v = juce::jlimit (amt ? 0.0f : -12.0f, amt ? 100.0f : 12.0f, proc.apvts.getRawParameterValue (id)->load() + step);
-    setParam (id, v);
+    const auto k = knobSpec (h);
+    const float v = juce::jlimit (k.lo, k.hi, proc.apvts.getRawParameterValue (k.id)->load() + (w.deltaY > 0 ? 1.0f : -1.0f) * k.wheel);
+    setParam (k.id, v);
 }
 
 void AutoMixEditor::mouseMove (const juce::MouseEvent& e)

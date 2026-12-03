@@ -7,6 +7,7 @@
 #include "SharedBus.h"
 #include "PluginBrain.h"
 #include "VoiceChain.h"
+#include "PitchShifter.h"
 
 namespace amu
 {
@@ -86,6 +87,10 @@ public:
     juce::String voiceReply() const;
     VoiceSettings voiceSettings() const;
     int effectiveKey() const;      // 1..24 ou 0
+    int tuneKey() const;           // tom passado ao Auto-Tune (compensa o pitch shift)
+    float pitchSt() const;
+    float formantSt() const;
+    bool pitchActive() const;
     float deessDb() const { return voice.deessDb; }
     Role  effectiveRole() const { return (Role) effRole.load(); }
     Genre effectiveGenre() const { return (Genre) effGenre.load(); }
@@ -205,6 +210,12 @@ private:
     std::atomic<float>* pExternal = nullptr;
     std::atomic<float>* pSmartEq = nullptr;
     std::atomic<float>* pKey = nullptr;
+    std::atomic<float>* pPitch = nullptr;
+    std::atomic<float>* pFormant = nullptr;
+    PitchShifter shifter;
+    bool shifterWasActive = false;
+    std::atomic<int> stableShift { 0 };   // semitons inteiros (mod 12) ja estaveis por ~1 s
+    int shiftCandidate = 0, shiftTicks = 0;
 
     VoiceChain voice;
     VoiceSettings voiceSet;

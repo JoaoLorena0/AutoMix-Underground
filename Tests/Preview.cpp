@@ -57,7 +57,7 @@ int main()
     // modo VOZ
     {
         auto* m = p.apvts.getParameter ("mode"); m->setValueNotifyingHost (m->convertTo0to1 (2.0f));
-        p.applyVoiceText ("faz a minha voz ficar mais brilhante, com reverb de igreja e autotune forte em la menor");
+        p.applyVoiceText ("estilo yurichan em la menor, pitch +3");
         ed->tickForPreview (3);
         shot (*ed, "ui_voz.png");
         m->setValueNotifyingHost (m->convertTo0to1 (0.0f));

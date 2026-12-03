@@ -7,6 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -75,6 +79,8 @@ struct VoiceCommandResult
     VoiceSettings settings;
     std::vector<std::string> changes;   // o que mudou, para o sapinho responder
     int keyIndex = -1;                  // -1 = nao falou de tom; 0 = auto; 1..24
+    float pitch = NAN;                  // semitons (NAN = nao mexeu)
+    float formant = NAN;                // semitons de formante (NAN = nao mexeu)
 };
 
 namespace detail
@@ -96,6 +102,51 @@ namespace detail
         const std::string win = s.substr (a, pos - a);
         return has (win, "sem ") || has (win, "menos") || has (win, "tira") || has (win, "nao ") || has (win, "zero");
     }
+    // numero perto de uma palavra: "+3", "-2", "2,5", "dois", "meio" (procura depois e depois antes)
+    inline bool numberNear (const std::string& s, size_t pos, size_t wordLen, float& out)
+    {
+        static const std::pair<const char*, float> words[] = {
+            { " um ", 1 }, { " uma ", 1 }, { " dois ", 2 }, { " duas ", 2 }, { " tres ", 3 }, { " quatro ", 4 }, { " cinco ", 5 }, { " seis ", 6 },
+            { " sete ", 7 }, { " oito ", 8 }, { " nove ", 9 }, { " dez ", 10 }, { " onze ", 11 }, { " doze ", 12 }, { " meio ", 0.5f } };
+        auto scan = [&] (const std::string& w, bool fromEnd) -> bool
+        {
+            // digitos
+            int best = -1; float val = 0;
+            for (size_t i = 0; i < w.size(); ++i)
+            {
+                if (! std::isdigit ((unsigned char) w[i])) continue;
+                size_t j = i; std::string num;
+                while (j < w.size() && (std::isdigit ((unsigned char) w[j]) || ((w[j] == ',' || w[j] == '.') && j + 1 < w.size() && std::isdigit ((unsigned char) w[j + 1]))))
+                    num += (w[j] == ',' ? '.' : w[j]), ++j;
+                float v = std::strtof (num.c_str(), nullptr);
+                size_t k = i; while (k > 0 && w[k - 1] == ' ') --k;
+                if (k > 0 && w[k - 1] == '-') v = -v;
+                if (best < 0 || fromEnd) { best = (int) i; val = v; }
+                if (! fromEnd) break;
+                i = j;
+            }
+            if (best >= 0) { out = val; return true; }
+            for (auto& [t, v] : words)
+                if (w.find (t) != std::string::npos) { out = v; return true; }
+            return false;
+        };
+        const size_t a = pos + wordLen;
+        const std::string after = " " + s.substr (std::min (a, s.size()), 12) + " ";
+        if (scan (after, false)) return true;
+        const size_t b = pos > 12 ? pos - 12 : 0;
+        const std::string before = " " + s.substr (b, pos - b) + " ";
+        return scan (before, true);
+    }
+    inline std::string fmtSt (float x)
+    {
+        char b[16];
+        if (std::fabs (x) < 0.05f) return "0";
+        if (std::fabs (x - std::round (x)) < 0.05f) std::snprintf (b, sizeof b, "%+d", (int) std::lround (x));
+        else std::snprintf (b, sizeof b, "%+.1f", x);
+        std::string r (b);
+        for (auto& c : r) if (c == '.') c = ',';
+        return r;
+    }
     // procura qualquer termo; devolve posicao ou npos
     inline size_t findAny (const std::string& s, std::initializer_list<const char*> ws)
     {
@@ -112,7 +163,7 @@ inline const char* keyNamesPt[24] = {
 inline const char* keyLetters[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
 // Interpreta o pedido e devolve as novas configuracoes a partir das atuais
-inline VoiceCommandResult applyVoiceCommand (const std::string& textIn, VoiceSettings cur, Genre g)
+inline VoiceCommandResult applyVoiceCommand (const std::string& textIn, VoiceSettings cur, Genre g, float curPitch = 0.0f, float curFormant = 0.0f)
 {
     using namespace detail;
     VoiceCommandResult res;
@@ -122,7 +173,7 @@ inline VoiceCommandResult applyVoiceCommand (const std::string& textIn, VoiceSet
 
     // ---- estilos prontos (aplicados antes, os ajustes finos vem depois)
     if (has (s, "padrao") || has (s, "reset") || has (s, "do zero") || has (s, "limpa tudo")) { v = voiceDefaults (g); note ("voltei pro padrao"); }
-    if (has (s, "trap") || has (s, "rage") || has (s, "plugg"))
+    if ((has (s, "trap") || has (s, "rage")) && ! has (s, "plugg"))
     { v.tune = std::max (v.tune, 0.7f); v.tuneSpeed = std::max (v.tuneSpeed, 0.75f); v.presence = 3.0f; v.comp = 0.7f; v.sat = 0.25f; v.delay = std::max (v.delay, 0.18f); note ("estilo trap"); }
     if (has (s, "drill")) { v.comp = 0.75f; v.sat = 0.3f; v.presence = 3.0f; v.reverb = 0.08f; v.delay = 0.15f; note ("estilo drill"); }
     if (has (s, "boom bap") || has (s, "boombap") || has (s, "old school")) { v.tune = 0.0f; v.comp = 0.65f; v.sat = 0.3f; v.reverb = 0.08f; v.delay = 0.05f; v.air = 0.5f; note ("estilo boom bap"); }
@@ -131,8 +182,116 @@ inline VoiceCommandResult applyVoiceCommand (const std::string& textIn, VoiceSet
     if (has (s, "lofi") || has (s, "lo-fi") || has (s, "lo fi") || has (s, "vintage") || has (s, "fita") || has (s, "antig"))
     { v.lofi = 0.7f; v.air = -2.0f; v.sat = 0.35f; note ("lo-fi / vintage"); }
     if (has (s, "radio") || has (s, "telefone") || has (s, "megafone") || has (s, "walkie")) { v.telephone = 0.9f; note ("efeito de radio/telefone"); }
-    if (has (s, "emo") || has (s, "rock") || has (s, "punk")) { v.sat = 0.45f; v.comp = 0.75f; v.width = 0.5f; note ("estilo rock/emo"); }
+    if (has (s, " emo") || has (s, "rock") || has (s, "punk")) { v.sat = 0.45f; v.comp = 0.75f; v.width = 0.5f; note ("estilo rock/emo"); }
     if (has (s, "sussurr") || has (s, "intim")) { v.comp = 0.8f; v.air = 3.0f; v.reverb = 0.06f; v.deess = 0.7f; note ("voz intima/sussurrada"); }
+
+    // ---- estilos de artista / cena (ver docs/PESQUISA.md, secao Voz)
+    float P = curPitch, F = curFormant;
+    bool pitchTouched = false;
+    auto setPitch = [&] (float p, float f) { P = p; F = f; pitchTouched = true; };
+    if (has (s, "plugg") || has (s, "plug rap") || has (s, "pluggnb"))
+    {   // flutua sobre o beat: afinado, compressao leve (respira), plate 1,6 s com pre-delay, eco
+        v.tune = std::max (v.tune, 0.75f); v.tuneSpeed = 0.7f; v.comp = 0.45f; v.presence = 2.5f; v.air = 2.5f; v.sat = 0.15f;
+        v.reverb = 0.26f; v.room = 0.55f; v.delay = std::max (v.delay, 0.18f); v.width = std::max (v.width, 0.3f); v.mud = -3.0f;
+        note ("estilo plugg/pluggnb");
+    }
+    if (has (s, "yurichan") || has (s, "yuri chan") || has (s, "yurichann"))
+    {   // emo/plugg underground BR: afinado e arejado, compressao leve, grao paralelo,
+        // plate longa com pre-delay, eco em colcheia, dobra; leve pitch pra cima com formante acompanhando um pouco
+        v.hpf = 100.0f; v.mud = -3.0f; v.body = -0.5f; v.presence = 2.5f; v.air = 3.0f; v.deess = 0.6f;
+        v.tune = 0.85f; v.tuneSpeed = 0.8f; v.comp = 0.45f; v.sat = 0.25f;
+        v.reverb = 0.3f; v.room = 0.62f; v.delay = 0.2f; v.delayBeats = 0.5f; v.width = 0.35f; v.telephone = 0.0f; v.lofi = 0.0f;
+        setPitch (2.0f, 1.0f);
+        note ("estilo yurichan");
+    }
+    if (has (s, "hyperpop") || has (s, "nightcore") || has (s, "digicore") || has (s, "glitch"))
+    {
+        v.tune = 1.0f; v.tuneSpeed = 1.0f; v.sat = 0.35f; v.air = 3.5f; v.presence = 3.0f; v.width = 0.5f; v.comp = 0.7f;
+        setPitch (4.0f, 3.0f);
+        note ("hyperpop");
+    }
+    if (has (s, "esquilo") || has (s, "chipmunk") || has (s, "alvin") || has (s, "crianca") || has (s, "infantil"))
+    { setPitch (7.0f, 7.0f); note ("voz de esquilo"); }
+    if (has (s, "demonio") || has (s, "demon") || has (s, "monstro") || has (s, "do mal") || has (s, "possuid") || has (s, "diabo"))
+    { setPitch (-7.0f, -5.0f); v.sat = std::max (v.sat, 0.4f); v.body += 1.0f; v.reverb = std::max (v.reverb, 0.2f); note ("voz de demonio"); }
+    if (has (s, "slowed") || has (s, "slow ") || has (s, "desacelerad") || has (s, "chopped"))
+    { setPitch (-3.0f, -3.0f); v.reverb = std::max (v.reverb, 0.3f); v.room = std::max (v.room, 0.7f); note ("slowed"); }
+
+    // ---- pitch e formante pedidos direto
+    {
+        auto clampP = [] (float x) { return std::clamp (x, -12.0f, 12.0f); };
+        const bool up = has (s, "sobe") || has (s, "subi") || has (s, "aument") || has (s, "acima") || has (s, "pra cima") || has (s, "mais agud");
+        const bool down = has (s, "desce") || has (s, "desci") || has (s, "abaix") || has (s, "baixo") || has (s, "pra baixo") || has (s, "diminu") || has (s, "mais grave");
+        const float dir = up && ! down ? 1.0f : (down && ! up ? -1.0f : 0.0f);
+
+        if (has (s, "sem pitch") || has (s, "pitch normal") || has (s, "pitch original") || has (s, "voz original") || has (s, "tira o pitch")
+            || has (s, "zera o pitch") || has (s, "sem formante"))
+        { setPitch (0.0f, 0.0f); note ("pitch e formante no original"); }
+        else
+        {
+            float num = 0;
+            const size_t pp = findAny (s, { "pitch", "semiton", "oitava" });
+            const size_t pt = findAny (s, { " tons ", " tom " });
+            if (pp != std::string::npos)
+            {
+                const bool oct = s.compare (pp, 6, "oitava") == 0;
+                const size_t wl = oct ? 6 : (s.compare (pp, 5, "pitch") == 0 ? 5 : 7);
+                const float unit = oct ? 12.0f : 1.0f;
+                if (numberNear (s, pp, wl, num))
+                {
+                    if (oct && std::fabs (num) < 0.01f) num = 1.0f;
+                    if (dir != 0.0f) P = clampP (P + dir * std::fabs (num) * unit);
+                    else P = clampP (num * unit);
+                    pitchTouched = true;
+                }
+                else if (oct && dir != 0.0f) { P = clampP (dir * 12.0f); pitchTouched = true; }
+                else if (dir != 0.0f) { P = clampP (P + dir * 2.0f * amountNear (s, pp)); pitchTouched = true; }
+                if (pitchTouched) note ("pitch " + fmtSt (P));
+            }
+            else if (pt != std::string::npos && dir != 0.0f)
+            {   // "sobe um tom" = 2 semitons; "desce meio tom" = 1
+                const bool meio = has (s, "meio tom");
+                float n = meio ? 0.5f : 1.0f;
+                if (! meio) numberNear (s, pt, 5, n);
+                P = clampP (P + dir * 2.0f * std::fabs (n));
+                pitchTouched = true;
+                note (std::string (dir > 0 ? "subi " : "desci ") + (meio ? "meio tom" : std::to_string ((int) std::fabs (n)) + (std::fabs (n) > 1 ? " tons" : " tom")));
+            }
+            else
+            {
+                const size_t pa = findAny (s, { "aguda", "agudo", "aguda" });
+                const size_t pg = findAny (s, { "grossa", "grosso", "gigante", "voz de homem grande" });
+                if (pa != std::string::npos)
+                {
+                    float k = amountNear (s, pa); if (negatedNear (s, pa)) k = -k;
+                    P = clampP (P + 2.0f * k); F = std::clamp (F + 0.5f * k, -12.0f, 12.0f); pitchTouched = true; note (k > 0 ? "voz mais aguda (pitch)" : "menos aguda (pitch)");
+                }
+                else if (pg != std::string::npos)
+                {
+                    float k = amountNear (s, pg); if (negatedNear (s, pg)) k = -k;
+                    P = clampP (P - 2.0f * k); F = std::clamp (F - 1.5f * k, -12.0f, 12.0f); pitchTouched = true; note (k > 0 ? "voz mais grossa (pitch e formante)" : "menos grossa");
+                }
+            }
+
+            const size_t pf = findAny (s, { "formant", "timbre" });
+            if (pf != std::string::npos)
+            {
+                float fn = 0;
+                const bool fine = has (s, "fin") || has (s, "menor") || has (s, "feminin") || has (s, "jovem");
+                const bool thick = has (s, "gross") || has (s, "maior") || has (s, "masculin") || has (s, "grave");
+                const float fdir = up || fine ? 1.0f : (down || thick ? -1.0f : 0.0f);
+                if (numberNear (s, pf, 7, fn)) { F = std::clamp (fdir != 0.0f && (up || down) ? F + fdir * std::fabs (fn) : fn, -12.0f, 12.0f); pitchTouched = true; }
+                else if (fdir != 0.0f) { F = std::clamp (F + 2.0f * fdir * amountNear (s, pf), -12.0f, 12.0f); pitchTouched = true; }
+                if (pitchTouched) note ("formante " + fmtSt (F));
+            }
+        }
+    }
+    if (pitchTouched)
+    {
+        res.pitch = std::round (P * 10.0f) / 10.0f; res.formant = std::round (F * 10.0f) / 10.0f;
+        bool said = false; for (auto& c : res.changes) said = said || c.rfind ("pitch", 0) == 0 || c.rfind ("formante", 0) == 0;
+        if (! said) note ("pitch " + fmtSt (res.pitch) + " / formante " + fmtSt (res.formant));
+    }
 
     // ---- afinacao
     {
@@ -186,7 +345,7 @@ inline VoiceCommandResult applyVoiceCommand (const std::string& textIn, VoiceSet
     // ---- regras de timbre (cada uma com sinonimos, intensidade e negacao)
     struct Rule { std::initializer_list<const char*> words; void (*fn)(VoiceSettings&, float); const char* label; };
     static const Rule rules[] = {
-        { { "brilh", "clara", "claro", "cristalin", "aguda" },            [] (VoiceSettings& x, float k) { x.air += 2.0f * k; x.presence += 1.0f * k; }, "mais brilho" },
+        { { "brilh", "clara", "claro", "cristalin" },            [] (VoiceSettings& x, float k) { x.air += 2.0f * k; x.presence += 1.0f * k; }, "mais brilho" },
         { { "abafad", "escura", "escuro", "quente" },                    [] (VoiceSettings& x, float k) { x.air -= 2.5f * k; x.presence -= 1.0f * k; x.body += 1.0f * k; }, "mais escura/quente" },
         { { "grave", "encorpad", "gorda", "cheia", "pesada" },           [] (VoiceSettings& x, float k) { x.body += 2.5f * k; x.hpf = std::max (60.0f, x.hpf - 20.0f * k); }, "mais corpo" },
         { { "fina", "magra", "fininha" },                                   [] (VoiceSettings& x, float k) { x.body -= 2.5f * k; x.hpf += 40.0f * k; }, "mais fina" },
@@ -206,10 +365,15 @@ inline VoiceCommandResult applyVoiceCommand (const std::string& textIn, VoiceSet
         { { "mais alta", "mais alto", "mais volume", "aumenta a voz" },  [] (VoiceSettings& x, float k) { x.levelDb += 2.0f * k; }, "mais volume" },
         { { "mais baixa", "mais baixo", "menos volume", "abaixa a voz" },[] (VoiceSettings& x, float k) { x.levelDb -= 2.0f * k; }, "menos volume" },
     };
+    // nos pedidos de pitch, "grave"/"fina" falam da nota, nao do EQ
+    std::string sr = s;
+    if (has (s, "pitch") || has (s, "semiton") || has (s, " tom ") || has (s, "formant") || has (s, "timbre"))
+        for (const char* w : { "mais grave", "grave", "fina", "fino" })
+            for (size_t q = sr.find (w); q != std::string::npos; q = sr.find (w, q + 1)) sr.replace (q, std::strlen (w), std::string (std::strlen (w), '_'));
     for (const auto& r : rules)
     {
         size_t p = std::string::npos;
-        for (auto* w : r.words) { const size_t q = s.find (w); if (q < p) p = q; }
+        for (auto* w : r.words) { const size_t q = sr.find (w); if (q < p) p = q; }
         if (p == std::string::npos) continue;
         float k = amountNear (s, p);
         if (negatedNear (s, p)) k = -k;

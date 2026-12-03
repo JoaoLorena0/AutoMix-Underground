@@ -25,6 +25,13 @@ Ele entende intensidade ("um pouco", "bem", "muito") e negação ("sem", "menos"
 
 **Afinação:** usa o seu Auto-Tune Pro (ou o MAutoPitch / AIR Vocal Tuner, se não tiver o Pro). O tom é detectado sozinho no OUVIR, ou você escolhe na barra de baixo (`TOM AUTO`) ou escreve ("em lá menor").
 
+**Pitch e formante:** na aba VOZ, os dois knobs viram **PITCH** e **FORMA** (−12 a +12 semitons; arrasta, roda o scroll, Shift = ajuste fino, duplo clique zera). O pitch muda a nota; o formante muda o "tamanho da garganta". Pitch +5 com formante 0 soa como você cantando mais agudo; pitch +7 com formante +7 vira esquilo; formante −3 sozinho deixa a voz mais grossa na mesma nota. Também dá pra escrever:
+
+- `estilo yurichan` · `plugg` · `hyperpop` · `slowed` · `voz de esquilo` · `voz de demônio`
+- `pitch +3` · `sobe um tom` (= 2 semitons) · `desce meio tom` · `uma oitava abaixo` · `formante -2` · `voz mais aguda` · `voz mais grossa` · `tira o pitch`
+
+Se a afinação estiver ligada, o Auto-Tune afina no tom compensado: com a música em Lá menor e pitch +2, ele afina em Sol menor, e depois do pitch a voz cai em Lá menor. O pitch acrescenta ~37 ms de latência (compensada pelo FL) só enquanto estiver diferente de zero.
+
 ![Modo VOZ](docs/interface_voz.png)
 
 ## Jeito rápido: só no Master

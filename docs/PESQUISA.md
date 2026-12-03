@@ -51,6 +51,15 @@ Outras referências: masters de club costumam ficar entre −6 e −9 LUFS, e os
 - Para a voz sentar em beat denso de trap: passa-alta forte para abrir espaço pro 808, cortes de lama e presença em 3–5 kHz, porque os hats em camadas enchem essa faixa (Antares). Saturação ajuda a voz a atravessar (Gear4Music), e um slapback costuma bastar para colar a voz no beat (Image-Line, suporte técnico).
 - Perfil "Rap / Trap Experimental": alvo de −8 LUFS, dentro da faixa central do trap no MixGraph (−10.3 a −6.7). É uma estimativa.
 
+## Voz: pitch, formante e estilos de artista
+
+- **yurichan:** rapper underground brasileiro (letras.mus.br o lista em Hip Hop/Rap; ~12 mil ouvintes no last.fm). Faixas com produtores da cena plugg/emo (krushes, yung3n, iamgre3dy, Tekika) e ouvido junto com Copa e Iluminim. Não achei descrição escrita da cadeia de voz dele, então o preset `estilo yurichan` segue as práticas da cena emo rap / plugg, não uma cópia dos discos.
+- Plugg: a voz não tenta furar o beat, ela flutua; compressão mais leve que no trap (a voz respira) e plate de ~1,6 s com 40 ms de pre-delay e retorno cortado abaixo de 250 Hz e acima de 8 kHz (BChillMix).
+- Emo rap (estilo Lil Peep): HPF 100 Hz, corte em 300 Hz, realce em 3 kHz, compressão 3:1 com 3–6 dB, saturação paralela de 20–40%, plate/hall de 2–3 s (RysUp Audio).
+- Ordem: Auto-Tune na voz seca, depois os efeitos de espaço (Antares). Por isso o pitch fica depois da afinação, e o tom do Auto-Tune é compensado.
+- Pitch sozinho dá o som de esquilo; o formante é a ressonância da garganta, e um bom pitch shifter controla os dois separados (Voxbooster). Efeito exagerado: ±8 a 12 semitons (Voxbooster). Voz "fofa/anime": pitch e formante juntos, em quantidades moderadas (Voxbooster).
+- Implementação: vocoder de fase (STFT 2048, sobreposição 8x) com envelope espectral por cepstro, o que permite mover a excitação (nota) e o envelope (formante) separadamente. Testado: +5 e −7 semitons com erro < 1%, timbre mantido com formante 0.
+
 ## Fontes
 
 - MixGraph – LUFS meter e medianas por gênero: https://www.mixgraph.io/tools/lufs-meter
@@ -75,3 +84,8 @@ Outras referências: masters de club costumam ficar entre −6 e −9 LUFS, e os
 - Antares – Vocals in dense hip-hop and trap beats: https://www.antarestech.com/blog/how-to-make-your-vocals-sit-in-dense-hip-hop-trap-beats
 - Gear4Music – Mixing rap: https://www.gear4music.com/blog/?p=35828
 - Image-Line forum – Glue vocals with a beat: https://forum.image-line.com/viewtopic.php?p=2083121
+- BChillMix – Plug rap vocal sound: https://bchillmix.com/blogs/news/how-to-get-a-plug-rap-vocal-sound-in-bandlab
+- RysUp Audio – How to sound like Lil Peep: https://rysupaudio.com/blogs/news/how-to-sound-like-lil-peep
+- Antares – AutoTune for rap/hip-hop: https://www.antarestech.com/blog/auto-tune-for-rap-hip-hop-how-trap-producers-use-pitch-correction
+- Voxbooster – pitch vs. formante: https://voxbooster.com/pt-BR/blog/voice-pitch-changer/
+- last.fm – yurichan: https://last.fm/music/yurichan+archives/+tracks

@@ -32,6 +32,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout AutoMixProcessor::createLayo
         for (int i = 0; i < 24; ++i) keys.add (keyNamesPt[i]);
         l.add (std::make_unique<AudioParameterChoice> (ParameterID { "key", 1 }, "Tom", keys, 0));
     }
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pitch", 1 }, "Pitch da voz", NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("st")));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "formant", 1 }, "Formante da voz", NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("st")));
     return l;
 }
 
@@ -49,6 +53,8 @@ AutoMixProcessor::AutoMixProcessor()
     pExternal = apvts.getRawParameterValue ("external");
     pSmartEq = apvts.getRawParameterValue ("smarteq");
     pKey = apvts.getRawParameterValue ("key");
+    pPitch = apvts.getRawParameterValue ("pitch");
+    pFormant = apvts.getRawParameterValue ("formant");
     voiceSet = voiceDefaults (Genre::TrapExp);
     slotIndex = SharedBus::get().acquire();
     startTimer (300);
@@ -119,6 +125,8 @@ void AutoMixProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     scratch.setSize (2, maxBlock, false, true, true);
     tamer.prepare (sr, nch);
     voice.prepare (sr, maxBlock);
+    shifter.prepare (sr);
+    shifterWasActive = false;
     mTamer.prepare (sr, nch);
     mband.prepare (sr);
     mSubSplit.reset(); mHarmEnv = 0.0f;
@@ -529,7 +537,8 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         const bool seq = pSmartEq->load() > 0.5f;
         const juce::int64 ck = (master ? 1 : 0) | ((juce::int64) r << 1) | ((juce::int64) g << 6) | ((juce::int64) (ext ? 1 : 0) << 11)
                              | ((juce::int64) (seq ? 1 : 0) << 12) | ((juce::int64) (unsigned) (learnedVersion.load() & 0xffff) << 13)
-                             | ((juce::int64) (voiceVersion.load() & 0xffff) << 30) | ((juce::int64) effectiveKey() << 46) | (isVoice() ? ((juce::int64) 1 << 52) : 0);
+                             | ((juce::int64) (voiceVersion.load() & 0xffff) << 30) | ((juce::int64) effectiveKey() << 46) | (isVoice() ? ((juce::int64) 1 << 52) : 0)
+                             | ((juce::int64) (stableShift.load() & 15) << 53);
         if (ck != chainKey) { chainKey = ck; chainDirty = true; }
     }
     if (wantMeterReset.exchange (false)) meterOut.resetIntegrated();
@@ -537,7 +546,7 @@ void AutoMixProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     updateConfig (numCh);
 
     const int wantLatency = (master ? masterLatency : 0) + chainLatency.load() + (internalTamerActive() ? tamer.latency() : 0)
-                          + (masterTamerActive() ? mTamer.latency() : 0);
+                          + (masterTamerActive() ? mTamer.latency() : 0) + (isVoice() && pitchActive() ? shifter.latency() : 0);
     if (getLatencySamples() != wantLatency) setLatencySamples (wantLatency);
 
     if (amLearning)
@@ -747,6 +756,14 @@ void AutoMixProcessor::processVoice (juce::AudioBuffer<float>& buffer)
     // afinacao/limpeza (plugins seus) primeiro: o Auto-Tune precisa da voz crua
     runChain (buffer);
 
+    // pitch/formante depois da afinacao (o Auto-Tune ja recebe o tom compensado)
+    {
+        const bool act = pitchActive();
+        if (act && ! shifterWasActive) shifter.reset();
+        shifterWasActive = act;
+        if (act) shifter.process (L, R, n, pitchSt(), formantSt());
+    }
+
     Learned Lc = learnedCopy();
     const float targetGain = dbToGain (Lc.valid ? Lc.gainDb : 0.0f);
     const float targetPost = dbToGain ((Lc.valid ? Lc.calibTrimDb : 0.0f) + pTrim->load());
@@ -810,6 +827,20 @@ juce::String AutoMixProcessor::voiceReply() const
     return voiceReplyText;
 }
 
+float AutoMixProcessor::pitchSt() const   { return pPitch->load(); }
+float AutoMixProcessor::formantSt() const { return pFormant->load(); }
+bool AutoMixProcessor::pitchActive() const { return std::fabs (pPitch->load()) >= 0.05f || std::fabs (pFormant->load()) >= 0.05f; }
+
+int AutoMixProcessor::tuneKey() const
+{
+    // a voz sai do Auto-Tune e depois sobe/desce N semitons: afina no tom N abaixo para cair no tom da musica
+    const int k = effectiveKey();
+    const int sh = isVoice() ? stableShift.load() : 0;
+    if (k <= 0 || sh == 0) return k;
+    const int pc = (k - 1) % 12, minor = (k - 1) / 12;
+    return 1 + ((pc - sh) % 12 + 12) % 12 + 12 * minor;
+}
+
 int AutoMixProcessor::effectiveKey() const
 {
     const int k = (int) std::lround (pKey->load());
@@ -820,10 +851,10 @@ int AutoMixProcessor::effectiveKey() const
 
 juce::String AutoMixProcessor::applyVoiceText (const juce::String& text)
 {
-    const auto res = applyVoiceCommand (text.toStdString(), voiceSettings(), effectiveGenre());
+    const auto res = applyVoiceCommand (text.toStdString(), voiceSettings(), effectiveGenre(), pitchSt(), formantSt());
     juce::String reply;
     if (res.changes.empty())
-        reply = "Nao entendi. Tenta: mais brilho, mais grave, autotune forte, reverb de igreja, eco, voz colada no beat, radio, em la menor...";
+        reply = "Nao entendi. Tenta: estilo yurichan, plugg, pitch +3, sobe um tom, formante -2, voz de esquilo, mais brilho, autotune forte, reverb de igreja, em la menor...";
     else
     {
         reply = "Feito: ";
@@ -838,6 +869,11 @@ juce::String AutoMixProcessor::applyVoiceText (const juce::String& text)
     }
     if (res.keyIndex >= 0)
         if (auto* p = apvts.getParameter ("key")) p->setValueNotifyingHost (p->convertTo0to1 ((float) res.keyIndex));
+    if (! std::isnan (res.pitch))
+        if (auto* p = apvts.getParameter ("pitch")) p->setValueNotifyingHost (p->convertTo0to1 (res.pitch));
+    if (! std::isnan (res.formant))
+        if (auto* p = apvts.getParameter ("formant")) p->setValueNotifyingHost (p->convertTo0to1 (res.formant));
+    if (! std::isnan (res.pitch)) { stableShift = (((int) std::lround (res.pitch)) % 12 + 12) % 12; shiftCandidate = stableShift; shiftTicks = 0; }
     voiceVersion.fetch_add (1);
     chainDirty = true;
     return reply;
@@ -1060,6 +1096,14 @@ juce::String AutoMixProcessor::chainInfo() const
 
 void AutoMixProcessor::timerCallback()
 {
+    // o tom do Auto-Tune segue o pitch so depois que o knob para (~1 s), para nao recarregar a cadeia a cada passo
+    {
+        const float p = pPitch->load();
+        const bool integer = std::fabs (p - std::round (p)) < 0.05f;
+        const int c = integer ? (((int) std::lround (p)) % 12 + 12) % 12 : 0;
+        if (c != shiftCandidate) { shiftCandidate = c; shiftTicks = 0; }
+        else if (c != stableShift.load() && ++shiftTicks >= 3) stableShift = c;
+    }
     if (chainDirty.exchange (false))
         rebuildChainNow();
 }
@@ -1116,7 +1160,7 @@ void AutoMixProcessor::rebuildChainNow()
     const float thr = curTarget.load() + 4.0f;
     for (const auto& need : needs)
     {
-        auto book = recipeBook (juce::jlimit (0.0f, 1.0f, need.amount * amt), thr, effectiveKey(), voiceSettings().tuneSpeed);
+        auto book = recipeBook (juce::jlimit (0.0f, 1.0f, need.amount * amt), thr, tuneKey(), voiceSettings().tuneSpeed);
         std::stable_sort (book.begin(), book.end(), [] (const Recipe& x, const Recipe& y) { return x.priority > y.priority; });
         bool done = false;
         for (const auto& rc : book)
@@ -1218,6 +1262,12 @@ juce::String AutoMixProcessor::statusText() const
         s << "Tom: " << (k > 0 ? juce::String (keyNamesPt[k - 1]) : juce::String ("?")) << ((int) std::lround (pKey->load()) == 0 ? " (detectado)" : "") << "\n";
         s << "Afinacao " << juce::String ((int) (vs.tune * 100)) << "% | reverb " << juce::String ((int) (vs.reverb * 100)) << "% | eco " << juce::String ((int) (vs.delay * 100))
           << "% | dobra " << juce::String ((int) (vs.width * 100)) << "%\n";
+        if (pitchActive())
+        {
+            s << "Pitch " << juce::String (pitchSt(), 1) << " st | formante " << juce::String (formantSt(), 1) << " st";
+            if (tuneKey() != k && k > 0) s << " | Auto-Tune em " << keyNamesPt[tuneKey() - 1] << " (compensado)";
+            s << "\n";
+        }
         s << (L.calibDone ? "Calibrado." : "Calibrando volume... deixe tocar.");
     }
     else if (isMaster())

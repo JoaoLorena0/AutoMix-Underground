@@ -642,6 +642,129 @@ int main()
         CHECK (vp.voiceReply().startsWith ("Feito"), "resposta do sapinho: %s", vp.voiceReply().toRawUTF8());
     }
 
+    std::printf ("\n[voz: pitch e formante]\n");
+    {
+        const int len = (int) FS * 3;
+        auto vowel = [&] (double f0, std::vector<float>& out)
+        {   // trem de pulsos filtrado por dois formantes (vogal "a": ~700 e ~1200 Hz)
+            out.assign ((size_t) len, 0.0f);
+            Biquad f1, f2; f1.peak (FS, 700.0, 4.0, 18.0); f2.peak (FS, 1200.0, 4.0, 15.0);
+            Biquad lp; lp.lowPass (FS, 3500.0);
+            double ph = 0;
+            for (int i = 0; i < len; ++i)
+            {
+                ph += f0 / FS; float x = 0.0f;
+                if (ph >= 1.0) { ph -= 1.0; x = 1.0f; }
+                out[(size_t) i] = 0.05f * lp.process (f2.process (f1.process (x, 0), 0), 0);
+            }
+        };
+        auto spectrum = [&] (const std::vector<float>& x, std::vector<float>& mag)
+        {
+            const int ord = 16, NN = 1 << ord;
+            juce::dsp::FFT f (ord);
+            std::vector<float> d ((size_t) NN * 2, 0.0f);
+            const int off = (int) FS;   // pula o comeco (latencia/assentamento)
+            for (int i = 0; i < NN && off + i < (int) x.size(); ++i) d[(size_t) i] = x[(size_t) (off + i)] * (0.5f - 0.5f * (float) std::cos (2 * kPi * i / NN));
+            f.performFrequencyOnlyForwardTransform (d.data(), true);
+            mag.assign (d.begin(), d.begin() + NN / 2);
+            return FS / NN;
+        };
+        auto f0Of = [&] (const std::vector<float>& x)
+        {   // autocorrelacao normalizada (60..600 Hz) com interpolacao parabolica
+            const int a = (int) FS, W = 8192;
+            auto r = [&] (int lag) { double s = 0, e1 = 0, e2 = 0; for (int i = 0; i < W; ++i) { const double p = x[(size_t) (a + i)], q = x[(size_t) (a + i + lag)]; s += p * q; e1 += p * p; e2 += q * q; } return s / std::sqrt (e1 * e2 + 1e-30); };
+            const int lo = (int) (FS / 600), hi = (int) (FS / 60);
+            std::vector<double> c ((size_t) hi + 2);
+            double mx = -1; for (int l = lo; l <= hi + 1; ++l) { c[(size_t) l] = r (l); mx = std::max (mx, c[(size_t) l]); }
+            int best = lo;
+            for (int l = lo + 1; l <= hi; ++l)   // primeiro pico alto (evita subharmonicas)
+                if (c[(size_t) l] > 0.9 * mx && c[(size_t) l] >= c[(size_t) l - 1] && c[(size_t) l] >= c[(size_t) l + 1]) { best = l; break; }
+            const double y0 = c[(size_t) best - 1], y1 = c[(size_t) best], y2 = c[(size_t) best + 1];
+            const double d = 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2 + 1e-30);
+            return FS / (best + d);
+        };
+        auto centroid = [&] (const std::vector<float>& x)
+        {
+            std::vector<float> m; const double bin = spectrum (x, m);
+            double a = 0, w = 0;
+            for (int k = (int) (200 / bin); k < (int) (3500 / bin); ++k) { a += m[(size_t) k] * m[(size_t) k] * k * bin; w += m[(size_t) k] * m[(size_t) k]; }
+            return a / (w + 1e-30);
+        };
+        auto shift = [&] (std::vector<float> x, float p, float f)
+        {
+            PitchShifter ps; ps.prepare (FS);
+            std::vector<float> r = x;
+            for (int i = 0; i < len; i += BLOCK) ps.process (x.data() + i, r.data() + i, std::min (BLOCK, len - i), p, f);
+            return x;
+        };
+        auto rms = [&] (const std::vector<float>& x) { double a = 0; for (int i = (int) FS; i < len; ++i) a += x[(size_t) i] * x[(size_t) i]; return std::sqrt (a / (len - FS)); };
+
+        std::vector<float> v; vowel (150.0, v);
+        const double c0 = centroid (v);
+        CHECK (std::fabs (f0Of (v) / 150.0 - 1.0) < 0.01, "medidor: vogal original em %.1f Hz", f0Of (v));
+        auto same = shift (v, 0.0f, 0.0f);
+        CHECK (std::fabs (20 * std::log10 (rms (same) / rms (v))) < 1.0, "pitch 0: volume preservado (%.2f dB)", 20 * std::log10 (rms (same) / rms (v)));
+        auto up5 = shift (v, 5.0f, 0.0f);
+        const double e5 = 150.0 * std::pow (2.0, 5.0 / 12.0), m5 = f0Of (up5);
+        CHECK (std::fabs (m5 / e5 - 1.0) < 0.01, "pitch +5: %.1f Hz (esperado %.1f)", m5, e5);
+        auto dn7 = shift (v, -7.0f, 0.0f);
+        const double e7 = 150.0 * std::pow (2.0, -7.0 / 12.0), m7 = f0Of (dn7);
+        CHECK (std::fabs (m7 / e7 - 1.0) < 0.01, "pitch -7: %.1f Hz (esperado %.1f)", m7, e7);
+        auto up7 = shift (v, 7.0f, 0.0f);
+        const double cKeep = centroid (up7);
+        CHECK (std::fabs (cKeep / c0 - 1.0) < 0.15, "pitch +7 com formante 0: timbre mantido (centroide %.0f -> %.0f Hz)", c0, cKeep);
+        auto chip = shift (v, 7.0f, 7.0f);
+        const double cChip = centroid (chip);
+        CHECK (cChip / c0 > 1.3, "pitch +7 com formante +7 (esquilo): formantes sobem (centroide %.0f -> %.0f Hz)", c0, cChip);
+        auto thick = shift (v, 0.0f, -4.0f);
+        CHECK (centroid (thick) / c0 < 0.9 && std::fabs (f0Of (thick) / 150.0 - 1.0) < 0.01, "formante -4 sem pitch: mesma nota (%.1f Hz), timbre mais grosso", f0Of (thick));
+        bool fin = true; for (auto* b : { &up5, &dn7, &up7, &chip, &thick }) for (float x : *b) fin = fin && std::isfinite (x);
+        CHECK (fin, "pitch shifter: audio valido");
+
+        // comandos de pitch
+        VoiceSettings def = voiceDefaults (Genre::TrapExp);
+        auto y = applyVoiceCommand ("estilo yurichan", def, Genre::TrapExp);
+        CHECK (y.pitch == 2.0f && y.formant == 1.0f && y.settings.tune > 0.8f && y.settings.reverb >= 0.3f, "estilo yurichan: pitch %+.0f, formante %+.0f, autotune %.0f%%, reverb %.0f%%", y.pitch, y.formant, y.settings.tune * 100, y.settings.reverb * 100);
+        auto a1 = applyVoiceCommand ("pitch +3", def, Genre::TrapExp);
+        CHECK (a1.pitch == 3.0f, "\"pitch +3\" -> %+.1f", a1.pitch);
+        auto a2 = applyVoiceCommand ("sobe um tom", def, Genre::TrapExp, 3.0f, 0.0f);
+        CHECK (a2.pitch == 5.0f && a2.keyIndex < 0, "\"sobe um tom\" (de +3) -> %+.1f (tom e 2 semitons, nao mexe na escala)", a2.pitch);
+        auto a3 = applyVoiceCommand ("desce meio tom", def, Genre::TrapExp);
+        CHECK (a3.pitch == -1.0f, "\"desce meio tom\" -> %+.1f", a3.pitch);
+        auto a4 = applyVoiceCommand ("voz de esquilo", def, Genre::TrapExp);
+        CHECK (a4.pitch == 7.0f && a4.formant == 7.0f, "\"voz de esquilo\" -> pitch %+.0f / formante %+.0f", a4.pitch, a4.formant);
+        auto a5 = applyVoiceCommand ("voz de demônio", def, Genre::TrapExp);
+        CHECK (a5.pitch < -5.0f && a5.settings.width == def.width, "\"voz de demonio\" -> pitch %+.0f (sem disparar o estilo emo)", a5.pitch);
+        auto a6 = applyVoiceCommand ("formante -2", def, Genre::TrapExp, 4.0f, 0.0f);
+        CHECK (a6.formant == -2.0f && a6.pitch == 4.0f, "\"formante -2\" -> formante %+.0f, pitch mantido %+.0f", a6.formant, a6.pitch);
+        auto a7 = applyVoiceCommand ("pitch mais grave", def, Genre::TrapExp);
+        CHECK (a7.pitch == -2.0f && a7.settings.body == def.body, "\"pitch mais grave\" -> %+.0f (nao mexe no EQ)", a7.pitch);
+        auto a8 = applyVoiceCommand ("tira o pitch", def, Genre::TrapExp, 5.0f, 3.0f);
+        CHECK (a8.pitch == 0.0f && a8.formant == 0.0f, "\"tira o pitch\" -> volta ao original");
+        auto a9 = applyVoiceCommand ("voz mais aguda", def, Genre::TrapExp);
+        CHECK (a9.pitch == 2.0f && a9.settings.air == def.air, "\"voz mais aguda\" -> pitch %+.0f", a9.pitch);
+        auto a10 = applyVoiceCommand ("mais brilho e reverb", def, Genre::TrapExp);
+        CHECK (std::isnan (a10.pitch), "pedido sem pitch nao mexe no pitch");
+
+        // processador: o Auto-Tune afina no tom compensado e a latencia entra no PDC
+        AutoMixProcessor vp;
+        setChoice (vp, "mode", 2);
+        vp.setPlayConfigDetails (2, 2, FS, BLOCK);
+        vp.prepareToPlay (FS, BLOCK);
+        vp.applyVoiceText ("em la menor, pitch +2");
+        CHECK (vp.effectiveKey() == 22 && vp.tuneKey() == 20, "musica em %s, pitch +2: Auto-Tune afina em %s", keyNamesPt[vp.effectiveKey() - 1], keyNamesPt[vp.tuneKey() - 1]);
+        juce::AudioBuffer<float> b (2, BLOCK);
+        for (int kb = 0; kb < 20; ++kb)
+        {
+            for (int i = 0; i < BLOCK; ++i) { const float x = v[(size_t) (kb * BLOCK + i)]; b.setSample (0, i, x); b.setSample (1, i, x); }
+            vp.processBlock (b, midi);
+        }
+        CHECK (vp.getLatencySamples() >= 1792 && finiteBuf (b), "latencia do pitch reportada ao host: %d amostras", vp.getLatencySamples());
+        vp.applyVoiceText ("sem pitch");
+        vp.processBlock (b, midi);
+        CHECK (vp.getLatencySamples() < 1792 && vp.tuneKey() == 22, "sem pitch: sem latencia extra e Auto-Tune volta para %s", keyNamesPt[vp.tuneKey() - 1]);
+    }
+
     std::printf ("\n[cadeia de plugins externos]\n");
     {
         // faixa com um plugin externo que sobe 6 dB: a calibracao tem que compensar

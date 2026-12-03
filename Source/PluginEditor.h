@@ -41,6 +41,9 @@ private:
 
     enum class Hit { None, TabTrack, TabMaster, GenrePrev, GenreNext, RolePrev, RoleNext, KnobAmount, KnobTrim, BtnActive, BtnLearn, BtnInfo, ExtToggle, EqToggle, TabVoice, KeyPrev, KeyNext };
     Hit hitAt (juce::Point<int> logical) const;
+    struct KnobSpec { const char* id; float lo, hi, def, wheel; };
+    KnobSpec knobSpec (Hit h) const;
+    KnobSpec dragSpec { "amount", 0.0f, 100.0f, 100.0f, 5.0f };
     void stepChoice (const char* id, int delta, int minIdx);
     void setParam (const char* id, float value);
 
