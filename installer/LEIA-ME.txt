@@ -1,0 +1,28 @@
+AutoMix Underground
+===================
+
+Mixagem e masterização automática para FL Studio (VST3), feita para rap/trap experimental.
+
+COMO ABRIR NO FL STUDIO
+1. Abra o FL Studio.
+2. Options > Manage plugins > Find installed plugins (só na primeira vez).
+3. No Mixer, clique num slot do canal e escolha "AutoMix Underground".
+
+ABAS
+- FAIXA: coloque em cada canal (kick, 808, voz...). Ele reconhece pelo nome do canal.
+- MASTER: coloque só no Master e aperte OUVIR enquanto a música toca. Ele mixa e masteriza a música inteira.
+- VOZ: coloque no canal da voz e escreva o que quer, por exemplo:
+    estilo yurichan / plugg / hyperpop / slowed / voz de esquilo / voz de demônio
+    pitch +3 / sobe um tom / desce meio tom / formante -2 / tira o pitch
+    mais brilho / autotune forte / reverb de igreja / eco / em lá menor
+  Os knobs PITCH e FORMA vão de -12 a +12 semitons (Shift = ajuste fino, duplo clique zera).
+
+BOTÕES
+- OUVIR: aprende a música (toque uns 10 a 20 segundos e aperte PARAR).
+- PLUG+: usa os plugins que você já tem (Auto-Tune Pro, soothe2, kHs...) e configura sozinho.
+- EQ+: EQ inteligente que tira ressonâncias (tipo soothe).
+- INFO: mostra o que ele fez.
+
+Os relatórios ficam em Documentos\AutoMix Underground.
+
+Código e pesquisa: https://github.com/JoaoLorena0/AutoMix-Underground
